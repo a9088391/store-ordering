@@ -9,11 +9,13 @@ import type { PaymentAction } from './useOrderDetail'
 const props = defineProps<{
   orderId: number
   store?: Store
+  customer: boolean
   detail: OrderDetail | null
   error: string
   busy: boolean
   cancelling: boolean
   paymentAction: PaymentAction | null
+  checkoutRetryAvailable: boolean
   createFeedback: string
   cancelFeedback: string
   paymentFeedback: string
@@ -47,6 +49,22 @@ const productNames = computed(() => {
           v-else-if="!detail.recipient && ['processing', 'paid', 'failed'].includes(detail.status)"
           class="secondary" type="button" :disabled="busy" @click="emit('payment', 'query')"
         >{{ paymentAction === 'query' ? '查詢中…' : '查詢付款結果' }}</button>
+        <template v-if="customer && detail.recipient">
+          <button
+            v-if="
+              detail.status === 'awaiting_payment'
+              || (
+                detail.status === 'processing'
+                && checkoutRetryAvailable
+              )
+            "
+            type="button" :disabled="busy" @click="emit('payment', 'start')"
+          >{{ paymentAction === 'start' ? '結帳準備中…' : detail.status === 'processing' ? '重試前往綠界測試付款' : '前往綠界測試付款' }}</button>
+          <button
+            v-if="['processing', 'paid', 'failed'].includes(detail.status)"
+            class="secondary" type="button" :disabled="busy" @click="emit('payment', 'query')"
+          >{{ paymentAction === 'query' ? '查詢中…' : '查詢付款結果' }}</button>
+        </template>
       </div>
     </header>
     <p v-if="createFeedback" class="notice" role="status">{{ createFeedback }}</p>
@@ -91,7 +109,12 @@ const productNames = computed(() => {
             <dt>收件姓名</dt><dd>{{ detail.recipient.name }}</dd>
             <dt>收件地址</dt><dd>{{ detail.recipient.address }}</dd>
           </dl>
-          <p v-if="detail.status === 'awaiting_payment'" class="notice">訂單已成立並保留庫存，目前尚待付款，尚未開放付款功能。取消或到期後會釋放保留庫存。</p>
+          <p class="notice">綠界 ECPay 測試金流 · 模擬物流</p>
+          <p v-if="detail.status === 'awaiting_payment'" class="notice">訂單已成立並保留庫存，目前尚待付款。取消或到期後會釋放保留庫存。</p>
+          <p v-if="detail.status === 'processing'" class="notice">付款待確認，庫存持續保留。關閉測試付款頁或返回店舖不代表付款成功；已送出或登錄不明時，請手動查詢原付款結果。</p>
+          <p v-if="detail.status === 'processing' && checkoutRetryAvailable" class="notice">這次尚未送出測試付款表單，可手動重試同一表單。若綠界顯示交易編號重複，請返回原訂單查詢，不會因此釋放庫存。</p>
+          <h2>模擬物流</h2>
+          <p>{{ detail.shipment?.status === 'pending' ? '待出貨（模擬物流）' : '尚未建立出貨紀錄' }}。本階段尚未提供出貨及送達操作。</p>
         </section>
         <section aria-labelledby="payment-information-heading">
           <h2 id="payment-information-heading">付款資訊</h2>
@@ -101,6 +124,10 @@ const productNames = computed(() => {
             <dd v-else>尚未建立付款</dd>
             <template v-if="detail.payment">
               <dt>付款識別</dt><dd class="payment-id">{{ detail.payment.id }}</dd>
+              <template v-if="detail.payment.provider === 'ecpay'">
+                <dt>金流環境</dt><dd>綠界 ECPay Stage（信用卡一次付清測試）</dd>
+                <dt>綠界交易識別</dt><dd class="payment-id">{{ detail.payment.merchantTradeNo }}</dd>
+              </template>
               <template v-if="detail.payment.pendingReason">
                 <dt>待處理原因</dt><dd>{{ pendingReasonLabels[detail.payment.pendingReason] }}</dd>
               </template>

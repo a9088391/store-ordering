@@ -27,6 +27,12 @@ services:
       LOG_CHANNEL: stderr
       MOCK_PAYMENT_URL: ${MOCK_PAYMENT_URL:-http://mock-payment:8000}
       STORE_ORDERING_PAYMENT_HMAC_KEY: ${STORE_ORDERING_PAYMENT_HMAC_KEY:-}
+      # Stage 須由啟動命令明確注入，不使用正式端點，也不把憑證寫入本機設定。
+      ECPAY_STAGE_ENABLED: ${ECPAY_STAGE_ENABLED:-false}
+      ECPAY_MERCHANT_ID: ${ECPAY_MERCHANT_ID:-}
+      ECPAY_HASH_KEY: ${ECPAY_HASH_KEY:-}
+      ECPAY_HASH_IV: ${ECPAY_HASH_IV:-}
+      ECPAY_RETURN_URL: ${ECPAY_RETURN_URL:-}
       # 本機 PHP 伺服器以多個程序處理獨立會話，讓 HTTP 可重現交易競爭。
       PHP_CLI_SERVER_WORKERS: "4"
     ports:
@@ -47,6 +53,11 @@ services:
     environment:
       <<: *app-environment
       STORE_ORDERING_PAYMENT_HMAC_KEY: ""
+      ECPAY_STAGE_ENABLED: "false"
+      ECPAY_MERCHANT_ID: ""
+      ECPAY_HASH_KEY: ""
+      ECPAY_HASH_IV: ""
+      ECPAY_RETURN_URL: ""
     command: [php, artisan, "schedule:work", "--no-interaction"]
 
   mock-payment:

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import type { Store } from './api'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { EcpayCheckout, Store } from './api'
 import CreateOrderPage from './CreateOrderPage.vue'
 import OrderDetailPage from './OrderDetailPage.vue'
 import OrderListPage from './OrderListPage.vue'
@@ -9,7 +9,7 @@ import { useOrderDraft } from './useOrderDraft'
 import { useOrderList } from './useOrderList'
 import type { OrderScope, WorkspacePage } from './workspace'
 
-const props = defineProps<{ store?: Store; actorId: number; draftScope?: string; csrfToken: string }>()
+const props = defineProps<{ store?: Store; actorId: number; draftScope?: string; csrfToken: string; initialOrderId?: number }>()
 const page = defineModel<WorkspacePage>('page', { required: true })
 const emit = defineEmits<{ sessionExpired: []; stockChanged: []; busy: [active: boolean] }>()
 
@@ -31,9 +31,9 @@ const scope: OrderScope = {
   stockChanged,
 }
 const {
-  selectedOrder, detail, detailError, cancelling, paymentAction, cancelFeedback, paymentFeedback,
+  selectedOrder, detail, detailError, cancelling, paymentAction, cancelFeedback, paymentFeedback, checkoutRetryAvailable,
   viewOrder, leaveDetail, acceptCreated, readDetail, requestCancel, requestPayment,
-} = useOrderDetail(scope, focusDetail)
+} = useOrderDetail(scope, focusDetail, submitCheckout)
 const catalogActive = computed(() => page.value === 'create')
 const {
   catalog: { data: catalog, failed: catalogError, page: productPage, lastPage: productLastPage, refresh: refreshCatalog },
@@ -41,6 +41,30 @@ const {
   restorePending, addLine, submitOrder, updateQuantity, removeLine, changeCatalogPage,
 } = useOrderDraft(scope, catalogActive, acceptCreated, showCreatedOrder)
 const writeBusy = computed(() => creating.value || cancelling.value || paymentAction.value !== null)
+
+// 回站參數只觸發本人詳情 GET，不查金流、不推定付款結果。
+onMounted(() => {
+  if (!props.store && props.initialOrderId !== undefined) openOrder(props.initialOrderId)
+})
+
+// 使用原生 POST 表單前往已驗證的 Stage 網址；欄位只作文字值，避免 HTML 注入。
+function submitCheckout(checkout: EcpayCheckout): void {
+  const form = document.createElement('form')
+  form.method = checkout.method
+  form.action = checkout.action
+  form.hidden = true
+  // 原生 input 保留供應商要求的欄位名稱及編碼。
+  for (const [name, value] of Object.entries(checkout.fields)) {
+    const input = document.createElement('input')
+    input.type = 'hidden'
+    input.name = name
+    input.value = value
+    form.append(input)
+  }
+  document.body.append(form)
+  HTMLFormElement.prototype.submit.call(form)
+  form.remove()
+}
 
 // 同步通知外層鎖住導覽及身分操作，直到寫入及必要回讀結束。
 watch(writeBusy, (active) => emit('busy', active), { flush: 'sync' })
@@ -174,11 +198,13 @@ onBeforeUnmount(() => lifetime.abort())
     v-else-if="page === 'detail' && selectedOrder !== null"
     :order-id="selectedOrder"
     :store="store"
+    :customer="!store"
     :detail="detail"
     :error="detailError"
     :busy="writeBusy"
     :cancelling="cancelling"
     :payment-action="paymentAction"
+    :checkout-retry-available="checkoutRetryAvailable"
     :create-feedback="createdFeedback"
     :cancel-feedback="cancelFeedback"
     :payment-feedback="paymentFeedback"

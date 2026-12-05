@@ -4,10 +4,27 @@ declare(strict_types=1);
 
 namespace App\Http\Responses;
 
-final readonly class OrderPaymentData
+use JsonSerializable;
+
+final readonly class OrderPaymentData implements JsonSerializable
 {
-    // 詳情回傳本機已確認的狀態；待確認原因只對處理中訂單有意義。
-    public function __construct(public string $id, public string $status, public ?string $pendingReason)
+    // 維持舊模擬付款契約，只有 Stage 意圖才增加供應商與原交易識別。
+    public function __construct(
+        public string $id,
+        public string $status,
+        public ?string $pendingReason,
+        private string $provider = 'mock',
+        private ?string $merchantTradeNo = null,
+    ) {
+    }
+
+    // 對外不回傳簽章表單或內部供應商交易序號，原表單只能經本人結帳入口取得。
+    public function jsonSerialize(): array
     {
+        $data = ['id' => $this->id, 'status' => $this->status, 'pendingReason' => $this->pendingReason];
+
+        return $this->provider === 'mock' ? $data : $data + [
+            'provider' => 'ecpay', 'environment' => 'stage', 'merchantTradeNo' => $this->merchantTradeNo,
+        ];
     }
 }

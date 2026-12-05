@@ -11,12 +11,14 @@ use App\Http\Responses\PageData;
 use App\Http\Responses\PaymentAnomalyData;
 use App\Models\User;
 use App\Payments\PaymentData;
+use App\Payments\EcpayProtocol;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use LogicException;
+use stdClass;
 
 final class OrderReservation
 {
@@ -198,6 +200,204 @@ final class OrderReservation
         });
     }
 
+    // 僅本人顧客可取得 Stage 意圖；重送始終恢復原表單，不在查詢時建立交易。
+    public function prepareEcpay(User $actor, int $orderId, bool $start): stdClass|OrderConflict
+    {
+        abort_unless($actor->role === 'customer', 404);
+        $storeId = $this->authorizedStoreId($actor, $orderId);
+
+        // 與取消、到期共用門市及訂單鎖；表單快照和 processing 必須一起提交。
+        return DB::transaction(function () use ($storeId, $orderId, $start): stdClass|OrderConflict {
+            $this->lockStore($storeId);
+            $order = $this->lockOrder($orderId);
+            abort_if($order->recipient_name === null, 404);
+            if ($start && $order->status === 'awaiting_payment') {
+                $now = $this->databaseNow();
+                $this->settleAwaitingOrder($order, cancelBeforeDeadline: false, now: $now);
+                if ($order->status === 'awaiting_payment') {
+                    // 隨機 80-bit 識別不依賴資料庫序號，避免 clone 或 reset 重用供應商交易。
+                    $fields = [
+                        'MerchantID' => config('services.ecpay.merchant_id'),
+                        'MerchantTradeNo' => bin2hex(random_bytes(10)),
+                        'MerchantTradeDate' => $now->setTimezone('Asia/Taipei')->format('Y/m/d H:i:s'),
+                        'PaymentType' => 'aio', 'TotalAmount' => (string) $order->total,
+                        'TradeDesc' => 'Stage test order', 'ItemName' => 'Store order',
+                        'ReturnURL' => config('services.ecpay.return_url'),
+                        'ClientBackURL' => rtrim(config('app.url'), '/') . '/?order=' . $orderId,
+                        'ChoosePayment' => 'Credit', 'EncryptType' => '1',
+                    ];
+                    $fields['CheckMacValue'] = EcpayProtocol::mac(
+                        $fields,
+                        config('services.ecpay.hash_key'),
+                        config('services.ecpay.hash_iv'),
+                    );
+                    $this->recordPaymentIntent($order, $now, $fields);
+                }
+            }
+            if (!in_array($order->status, ['processing', 'paid', 'failed'], true)) {
+                return OrderConflict::State;
+            }
+            $intent = DB::table('payment_intents')
+                ->where('order_id', $orderId)
+                ->firstOrFail();
+            abort_unless($intent->provider === 'ecpay', 404);
+
+            return $intent;
+        });
+    }
+
+    // 已驗簽的通知先沿共同鎖序重讀綁定，避免依鎖外的舊資料漏記或錯歸屬異常。
+    public function acceptsEcpayNotification(int $orderId, array $notification): bool
+    {
+        $storeId = DB::table('orders')->where('id', $orderId)->value('store_id');
+        abort_if($storeId === null, 404);
+
+        return DB::transaction(function () use ($storeId, $orderId, $notification): bool {
+            $this->lockStore((int) $storeId);
+            $this->lockOrder($orderId);
+            $intent = DB::table('payment_intents')
+                ->where('order_id', $orderId)
+                ->firstOrFail();
+
+            return $this->matchesEcpayNotification($intent, $notification);
+        });
+    }
+
+    // 呼叫端持有門市及訂單鎖；只對特店及原交易皆可歸屬的金額或供應商序號衝突去重稽核。
+    private function matchesEcpayNotification(object $intent, array $notification): bool
+    {
+        $fields = json_decode($intent->checkout_fields ?? '{}', true, flags: JSON_THROW_ON_ERROR);
+        if (
+            $intent->provider !== 'ecpay'
+            || $notification['MerchantTradeNo'] !== $intent->merchant_trade_no
+            || $notification['MerchantID'] !== ($fields['MerchantID'] ?? null)
+        ) {
+            return false;
+        }
+
+        // 不保存供應商原文；固定原因沿用既有詳情契約，且不改待確認狀態。
+        $reason = match (true) {
+            ($notification['TradeAmt'] ?? '') !== (string) $intent->amount => 'amount_mismatch',
+            $intent->provider_trade_no !== null
+                && $notification['TradeNo'] !== $intent->provider_trade_no => 'payment_id_mismatch',
+            default => null,
+        };
+        if ($reason !== null) {
+            $this->recordEcpayAnomaly((int) $intent->order_id, $reason);
+        }
+
+        return $reason === null;
+    }
+
+    /**
+     * 可信查單完成後才取得業務鎖；通知綁定、終局及重送判斷共用同一次鎖內快照。
+     *
+     * @return ?bool 通知回應指示：true 稍後重試、false 已接收、null 綁定無效；人工查詢忽略。
+     */
+    public function applyEcpayObservation(
+        int $orderId,
+        ?array $observed,
+        ?string $reason,
+        ?array $notification = null,
+    ): ?bool {
+        $storeId = DB::table('orders')->where('id', $orderId)->value('store_id');
+        abort_if($storeId === null, 404);
+        return DB::transaction(function () use ($storeId, $orderId, $observed, $reason, $notification): ?bool {
+            $this->lockStore((int) $storeId);
+            $order = $this->lockOrder($orderId);
+            $intent = DB::table('payment_intents')
+                ->where('order_id', $orderId)
+                ->firstOrFail();
+            abort_unless($intent->provider === 'ecpay', 404);
+            if ($notification !== null && !$this->matchesEcpayNotification($intent, $notification)) {
+                return null;
+            }
+
+            $queryUnavailable = $observed === null;
+
+            // Stage 固定出貨點共用門市鎖，供應商序號只可首次綁定一單，後續不得替換。
+            if ($observed !== null) {
+                $fields = json_decode($intent->checkout_fields, true, flags: JSON_THROW_ON_ERROR);
+                if (
+                    $observed['MerchantID'] !== $fields['MerchantID']
+                    || $observed['MerchantTradeNo'] !== $intent->merchant_trade_no
+                    || $observed['TradeAmt'] !== (string) $intent->amount
+                    || ($intent->provider_trade_no !== null && $observed['TradeNo'] !== $intent->provider_trade_no)
+                    || DB::table('payment_intents')
+                        ->where('provider_trade_no', $observed['TradeNo'])
+                        ->where('order_id', '<>', $orderId)
+                        ->exists()
+                ) {
+                    $observed = null;
+                    $reason = 'invalid_response';
+                }
+            }
+            // 同交易成功通知僅讓 processing 重試、paid 接收晚到 pending；failed 仍須記錄不一致。
+            if ($observed !== null && $notification !== null) {
+                if (
+                    ($notification['SimulatePaid'] ?? '0') === '0'
+                    && $notification['RtnCode'] === '1'
+                    && $notification['TradeNo'] === $observed['TradeNo']
+                    && $observed['TradeStatus'] === '0'
+                    && in_array($order->status, ['processing', 'paid'], true)
+                ) {
+                    return $order->status === 'processing';
+                }
+
+                // 其他通知仍須和可信結果一致，錯交易或相反結果沿用有界異常處理。
+                $expected = match ($notification['RtnCode']) {
+                    '1' => '1',
+                    '10100248', '10100252', '10100254', '10100251', '10100255', '10100256' => '10200095',
+                    default => '0',
+                };
+                if ($notification['TradeNo'] !== $observed['TradeNo'] || $expected !== $observed['TradeStatus']) {
+                    $observed = null;
+                    $reason = 'callback_mismatch';
+                }
+            }
+            if ($observed === null) {
+                if (in_array($reason, ['invalid_response', 'callback_mismatch'], true)) {
+                    $this->recordEcpayAnomaly($orderId, $reason);
+                }
+                if ($order->status === 'processing') {
+                    DB::table('payment_intents')
+                        ->where('order_id', $orderId)
+                        ->update(['pending_reason' => $reason]);
+                }
+                return $notification !== null && $queryUnavailable;
+            }
+
+            // 共用既有扣貨、釋放及終局規則，Stage 的待出貨也在同一交易建立。
+            $status = match ($observed['TradeStatus']) {
+                '1' => 'paid', '10200095' => 'failed', default => 'pending',
+            };
+            if ($order->status !== 'processing' && !in_array($status, ['pending', $order->status], true)) {
+                $this->recordEcpayAnomaly($orderId, 'terminal_conflict');
+                return false;
+            }
+            DB::table('payment_intents')
+                ->where('order_id', $orderId)
+                ->update(['provider_trade_no' => $observed['TradeNo']]);
+            $this->applyObservedPayment($order, PaymentData::fromRow($intent, $status), null);
+
+            return false;
+        });
+    }
+
+    // 呼叫端持有門市及訂單鎖；每單每種固定原因最多一筆，不保存原文或無界通知資料。
+    private function recordEcpayAnomaly(int $orderId, string $reason): void
+    {
+        $events = DB::table('payment_anomalies')
+            ->where('order_id', $orderId)
+            ->where('reason', $reason);
+        if (!$events->exists()) {
+            $events->insert([
+                'order_id' => $orderId, 'reason' => $reason,
+                'occurred_at' => $this->sqlTime($this->databaseNow()),
+            ]);
+        }
+    }
+
     /**
      * 每次以獨立 SQL 提交占用額度，再交給呼叫端外呼。程序中斷仍保留已占用的額度。
      *
@@ -236,6 +436,7 @@ final class OrderReservation
     private function recoverablePaymentIntents(): Builder
     {
         return DB::table('payment_intents')
+            ->where('provider', 'mock')
             ->where('create_pending', true)
             ->where('recovery_attempts', '<', self::MAX_RECOVERY_ATTEMPTS)
             // 未確認建立且仍有額度時，時間為空表示可立即領取。
@@ -291,6 +492,7 @@ final class OrderReservation
         // 只讀既有綁定，不先鎖付款列，也不因錯誤的訂單識別觸及另一張單。
         $binding = DB::table('payment_intents')
             ->join('orders', 'orders.id', '=', 'payment_intents.order_id')
+            ->where('payment_intents.provider', 'mock')
             ->where('payment_intents.payment_id', $observed->paymentId)
             ->first(['orders.id', 'orders.store_id']);
         if ($binding === null) {
@@ -366,6 +568,11 @@ final class OrderReservation
             $now = $this->databaseNow();
             if ($observed->status === 'paid') {
                 $this->deductStock($order, $now);
+                if ($intent->provider === 'ecpay') {
+                    DB::table('shipments')->insert([
+                        'order_id' => $orderId, 'status' => 'pending', 'created_at' => $this->sqlTime($now),
+                    ]);
+                }
             }
             $this->release(DB::table('orders')->where('id', $orderId), $observed->status, $now);
             $order->status = $observed->status;
@@ -374,16 +581,19 @@ final class OrderReservation
         return null;
     }
 
-    // 以開單快照綁定唯一付款；初始待辦和 processing 歷程與意圖必須一起提交。
-    private function recordPaymentIntent(object $order, CarbonImmutable $now): void
+    // 以開單快照綁定唯一付款；mock 建立待辦或 Stage 表單須與 processing 歷程一起提交。
+    private function recordPaymentIntent(object $order, CarbonImmutable $now, ?array $fields = null): void
     {
         DB::table('payment_intents')->insert([
             'order_id' => $order->id,
             'payment_id' => (string) Str::uuid(),
             'amount' => $order->total,
             'currency' => 'TWD',
-            'create_pending' => true,
-            'pending_reason' => 'creation_unconfirmed',
+            'create_pending' => $fields === null,
+            'pending_reason' => $fields === null ? 'creation_unconfirmed' : 'awaiting_result',
+            'provider' => $fields === null ? 'mock' : 'ecpay',
+            'merchant_trade_no' => $fields['MerchantTradeNo'] ?? null,
+            'checkout_fields' => $fields === null ? null : json_encode($fields, JSON_THROW_ON_ERROR),
         ]);
         DB::table('orders')->where('id', $order->id)->update(['status' => 'processing']);
         DB::table('order_history')->insert([
@@ -490,6 +700,8 @@ final class OrderReservation
             $intent->create_pending && $intent->recovery_attempts >= self::MAX_RECOVERY_ATTEMPTS
                 ? 'recovery_exhausted'
                 : $intent->pending_reason,
+            $intent->provider,
+            $intent->merchant_trade_no,
         );
 
         // 只揭露可讀的異常原因及時間，保留既有的發生順序。
@@ -501,7 +713,15 @@ final class OrderReservation
             ->map(PaymentAnomalyData::fromRow(...))
             ->all();
 
-        return OrderDetailData::fromRows($row, $items, $history, $ledger, $payment, $anomalies);
+        return OrderDetailData::fromRows(
+            $row,
+            $items,
+            $history,
+            $ledger,
+            $payment,
+            $anomalies,
+            DB::table('shipments')->where('order_id', $row->id)->value('status'),
+        );
     }
 
     // 在門市鎖下以快照一次扣除所有品項，任一庫存缺列或不足都回滾整筆終局。

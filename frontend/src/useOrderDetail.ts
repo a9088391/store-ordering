@@ -1,14 +1,14 @@
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { ApiError, cancelOrder, getOrder, queryPayment, startPayment, type OrderDetail } from './api'
+import { ApiError, cancelOrder, getOrder, queryPayment, requestEcpay, startPayment, type EcpayCheckout, type OrderDetail } from './api'
 import { statusLabels } from './orderPresentation'
 import { needsSession, type OrderScope } from './workspace'
 
 type CancelResult = 'cancelled' | 'conflict' | 'unknown' | 'not-found'
 export type PaymentAction = 'start' | 'query'
-type PaymentResult = 'confirmed' | 'conflict' | 'unknown' | 'not-found'
+type PaymentResult = 'confirmed' | 'conflict' | 'unknown' | 'not-found' | 'unavailable'
 
 // 訂單詳情負責回讀、取消及付款；付款識別保留到實際換單或離開門市。
-export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => Promise<void>) {
+export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => Promise<void>, submitCheckout: (checkout: EcpayCheckout) => void) {
   const selectedOrder = ref<number | null>(null)
   const detail = shallowRef<OrderDetail | null>(null)
   const detailError = ref('')
@@ -16,9 +16,22 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
   const cancelResult = ref<CancelResult | null>(null)
   const paymentAction = ref<PaymentAction | null>(null)
   const paymentResult = ref<PaymentResult | null>(null)
+  // 僅本次詳情中尚未嘗試原生提交的 checkout，才能提供原表單的手動重試。
+  const checkoutRetryAvailable = ref(false)
   let detailRead: AbortController | undefined
   // 付款識別屬於目前帳號、門市及選取的訂單，詳情讀取失敗時仍保留。
   let selectedPaymentId: string | undefined
+  let selectedMerchantTradeNo: string | undefined
+
+  // 讀取及付款操作共同核對原識別，避免同一訂單被換成另一筆交易。
+  function acceptPaymentIdentity(order: OrderDetail): void {
+    if (
+      (selectedPaymentId && order.payment?.id !== selectedPaymentId)
+      || (selectedMerchantTradeNo && order.payment?.merchantTradeNo !== selectedMerchantTradeNo)
+    ) throw new Error('付款識別與先前讀取不符。')
+    selectedPaymentId = order.payment?.id
+    selectedMerchantTradeNo = order.payment?.merchantTradeNo
+  }
 
   // 用回讀狀態說明原訂單的下一步，讀取失敗時維持結果待確認。
   const cancelFeedback = computed(() => {
@@ -35,6 +48,10 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
 
   // 依安全回讀狀態提供下一步；處理中的付款仍可由背景補辦或手動查詢。
   const paymentFeedback = computed(() => {
+    if (paymentResult.value === 'unavailable') {
+      const readback = detail.value ? '已重新讀取原訂單。' : '原訂單詳情尚未確認，請重新讀取。'
+      return `綠界 Stage 暫時無法使用或尚未啟用，請依 README 設定測試環境後再手動操作。${readback}未自動提交付款。`
+    }
     if (paymentResult.value === 'confirmed') {
       if (detail.value?.status === 'paid') return '已確認付款成功。'
       if (detail.value?.status === 'failed') return '已確認付款失敗，保留庫存已釋放。'
@@ -67,7 +84,11 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
     detailRead?.abort()
     const controller = new AbortController()
     detailRead = controller
-    if (selectedOrder.value !== id) selectedPaymentId = undefined
+    if (selectedOrder.value !== id) {
+      selectedPaymentId = undefined
+      selectedMerchantTradeNo = undefined
+      checkoutRetryAvailable.value = false
+    }
     selectedOrder.value = id
     detail.value = null
     detailError.value = ''
@@ -76,8 +97,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
       // 切換訂單、門市或帳號會中止舊讀取，只接受仍屬於目前詳情的結果。
       const order = await getOrder(id, scope.storeId, controller.signal, scope.actorId)
       if (controller.signal.aborted) return
-      if (selectedPaymentId && order.payment?.id !== selectedPaymentId) throw new Error('付款識別與先前讀取不符。')
-      selectedPaymentId = order.payment?.id
+      acceptPaymentIdentity(order)
       detail.value = order
 
       // 再次讀到未知操作的訂單時，同步更新可能已結算或釋放的庫存。
@@ -86,7 +106,10 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
       }
     } catch (error) {
       if (controller.signal.aborted) return
-      if (needsSession(error)) scope.sessionExpired()
+      if (needsSession(error)) {
+        checkoutRetryAvailable.value = false
+        scope.sessionExpired()
+      }
       else if (error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND') {
         detailError.value = '找不到這筆訂單。'
       } else {
@@ -95,9 +118,10 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
     }
   }
 
-  // 再次開啟同一筆詳情仍保留待確認回饋；不同訂單從乾淨狀態開始。
+  // 重新進頁保留同單的待確認回饋，但不把先前頁面的未提交旗標當作重開證據。
   function viewOrder(id: number): void {
     if (scope.writeBusy()) return
+    checkoutRetryAvailable.value = false
     const sameOrder = selectedOrder.value === id
     if (!sameOrder) {
       cancelResult.value = null
@@ -106,9 +130,10 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
     void readDetail(id, sameOrder)
   }
 
-  // 離開詳情時只停止唯讀查詢，保留同一訂單的已知付款資訊。
+  // 離頁中止 GET 並移除當頁的表單重試資格，原付款識別仍保留供查詢核對。
   function leaveDetail(): void {
     detailRead?.abort()
+    checkoutRetryAvailable.value = false
   }
 
   // 建單或重送已確認時直接採用回應；同一張訂單仍須核對已知付款。
@@ -116,14 +141,17 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
     // 驗證在清除待確認本文之前完成，免得異常回應遺失可重送的原內容。
     if (
       selectedOrder.value === order.id
-      && selectedPaymentId
-      && order.payment?.id !== selectedPaymentId
+      && (
+        (selectedPaymentId && order.payment?.id !== selectedPaymentId)
+        || (selectedMerchantTradeNo && order.payment?.merchantTradeNo !== selectedMerchantTradeNo)
+      )
     ) throw new Error('建單重送回應與已知付款識別不符。')
 
     // 停止早先的唯讀請求，避免蓋掉剛確認的訂單。
     leaveDetail()
     selectedOrder.value = order.id
     selectedPaymentId = order.payment?.id
+    selectedMerchantTradeNo = order.payment?.merchantTradeNo
     detail.value = order
     detailError.value = ''
     cancelResult.value = null
@@ -174,36 +202,60 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
   async function requestPayment(action: PaymentAction): Promise<void> {
     // 只接受目前選取且符合狀態契約的訂單。
     const order = detail.value
-    if (scope.writeBusy() || !order || order.recipient || scope.storeId === null) return
-    if (action === 'start' && order.status !== 'awaiting_payment') return
+    if (scope.writeBusy() || !order) return
+    const customer = (
+      scope.storeId === null
+      && order.createdBy === scope.actorId
+      && !!order.recipient
+    )
+    if (!customer && (order.recipient || scope.storeId === null)) return
+    if (
+      action === 'start'
+      && order.status !== 'awaiting_payment'
+      && !(
+        customer
+        && order.status === 'processing'
+        && checkoutRetryAvailable.value
+      )
+    ) return
     if (action === 'query' && !['processing', 'paid', 'failed'].includes(order.status)) return
 
     paymentAction.value = action
     paymentResult.value = null
+    // 查詢不構成未提交證據；只有本機明確發起、尚未原生提交的這次 checkout 可重試。
+    checkoutRetryAvailable.value = customer && action === 'start'
     try {
       try {
         // 每個付款操作只送出一次；正常回應須通過 API 層的訂單及付款驗證。
-        const updated = action === 'start'
-          ? await startPayment(order.id, scope.storeId, scope.csrfToken(), scope.signal)
-          : await queryPayment(order.id, scope.storeId, scope.csrfToken(), scope.signal)
+        const ecpay = customer
+          ? await requestEcpay(order.id, scope.actorId, action === 'start' ? 'checkout' : 'query', scope.csrfToken(), scope.signal)
+          : null
+        const updated = ecpay?.data ?? (action === 'start'
+          ? await startPayment(order.id, scope.storeId!, scope.csrfToken(), scope.signal)
+          : await queryPayment(order.id, scope.storeId!, scope.csrfToken(), scope.signal))
         if (scope.signal.aborted) return
         if (selectedOrder.value === order.id) {
-          if (selectedPaymentId && updated.payment?.id !== selectedPaymentId) {
-            throw new Error('付款操作回應更換了付款識別。')
-          }
-          selectedPaymentId = updated.payment?.id
+          acceptPaymentIdentity(updated)
           detail.value = updated
           detailError.value = ''
           paymentResult.value = 'confirmed'
+          // 只有這次明確點擊所取得且通過驗證的表單可離站；回讀絕不提交。
+          if (ecpay) {
+            checkoutRetryAvailable.value = false
+            if (ecpay.checkout) submitCheckout(ecpay.checkout)
+          }
         }
       } catch (error) {
         // 舊會話不再擁有畫面；其餘拒絕或不明結果都先安全回讀。
         if (scope.signal.aborted) return
         if (needsSession(error)) {
+          checkoutRetryAvailable.value = false
           scope.sessionExpired()
           return
         }
-        if (error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND') {
+        if (customer && error instanceof ApiError && error.status === 503) {
+          paymentResult.value = 'unavailable'
+        } else if (error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND') {
           paymentResult.value = 'not-found'
         } else if (error instanceof ApiError && error.status === 409 && error.code === 'ORDER_STATE_CONFLICT') {
           paymentResult.value = 'conflict'
@@ -227,7 +279,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
   onBeforeUnmount(leaveDetail)
 
   return {
-    selectedOrder, detail, detailError, paymentAction, cancelling, cancelFeedback, paymentFeedback,
+    selectedOrder, detail, detailError, paymentAction, cancelling, cancelFeedback, paymentFeedback, checkoutRetryAvailable,
     viewOrder, leaveDetail, acceptCreated, readDetail, requestCancel, requestPayment,
   }
 }

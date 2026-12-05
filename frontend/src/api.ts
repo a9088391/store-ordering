@@ -92,6 +92,7 @@ const pendingPaymentReasons = [
   'payment_not_found',
   'invalid_response',
   'recovery_exhausted',
+  'callback_mismatch',
 ] as const
 export type PendingPaymentReason = typeof pendingPaymentReasons[number]
 
@@ -99,6 +100,17 @@ export interface OrderPayment {
   id: string
   status: PaymentStatus
   pendingReason: PendingPaymentReason
+  provider?: 'ecpay'
+  environment?: 'stage'
+  merchantTradeNo?: string
+}
+
+export interface EcpayCheckout {
+  provider: 'ecpay'
+  environment: 'stage'
+  method: 'POST'
+  action: 'https://payment-stage.ecpay.com.tw/Cashier/AioCheckOut/V5'
+  fields: Record<string, string>
 }
 
 export interface PaymentAnomaly {
@@ -110,6 +122,7 @@ export interface PaymentAnomaly {
     | 'currency_mismatch'
     | 'terminal_conflict'
     | 'event_content_conflict'
+    | 'callback_mismatch'
   occurredAt: string
 }
 
@@ -135,6 +148,7 @@ export interface PaymentDispatch {
 
 export interface OrderDetail extends OrderSummary {
   recipient?: Recipient
+  shipment?: { status: 'pending' } | null
   items: (OrderItemInput & { name: string; unitPrice: number; subtotal: number })[]
   history: { status: OrderStatus; occurredAt: string }[]
   stockLedger: (OrderItemInput & { type: 'reserved' | 'released' | 'deducted'; occurredAt: string })[]
@@ -398,6 +412,22 @@ function hasCoherentPayment(order: OrderDetail): boolean {
     || !pendingPaymentReasons.includes(payment.pendingReason)
   ) return false
 
+  // 顧客付款只接受 Stage 交易；門市原有模擬付款維持原回應形狀。
+  if (order.recipient) {
+    if (
+      payment.provider !== 'ecpay'
+      || payment.environment !== 'stage'
+      || typeof payment.merchantTradeNo !== 'string'
+      || !/^[a-f0-9]{20}$/.test(payment.merchantTradeNo)
+    ) return false
+  } else if (
+    payment.provider !== undefined
+    || payment.environment !== undefined
+    || payment.merchantTradeNo !== undefined
+  ) {
+    return false
+  }
+
   if (order.status === 'processing') return payment.status === 'pending'
   if (order.status === 'paid') return payment.status === 'paid' && payment.pendingReason === null
   return payment.status === 'failed' && payment.pendingReason === null
@@ -407,7 +437,7 @@ function hasCoherentPayment(order: OrderDetail): boolean {
 function hasValidAnomalies(anomalies: unknown): anomalies is PaymentAnomaly[] {
   const reasons: PaymentAnomaly['reason'][] = [
     'invalid_response', 'payment_id_mismatch', 'order_id_mismatch',
-    'amount_mismatch', 'currency_mismatch', 'terminal_conflict', 'event_content_conflict',
+    'amount_mismatch', 'currency_mismatch', 'terminal_conflict', 'event_content_conflict', 'callback_mismatch',
   ]
   return Array.isArray(anomalies) && anomalies.every((anomaly) => (
     reasons.includes(anomaly?.reason)
@@ -420,6 +450,9 @@ function isOrderDetail(order: OrderDetail | null | undefined, storeId: number | 
   return (
     isOrderSummary(order, storeId, actorId)
     && (order.recipient === undefined ? storeId !== null : isRecipient(order.recipient))
+    && (order.recipient === undefined
+      ? order.shipment === undefined
+      : order.status === 'paid' ? order.shipment?.status === 'pending' : order.shipment === null)
     && Array.isArray(order.items)
     && order.items.length > 0
     && order.items.length <= 100
@@ -589,6 +622,51 @@ export function queryPayment(
   signal: AbortSignal,
 ): Promise<OrderDetail> {
   return updatePayment(id, storeId, 'payment/query', csrfToken, signal)
+}
+
+// 本人付款回應須核對訂單與交易，再允許瀏覽器送出固定 Stage 表單。
+export async function requestEcpay(
+  id: number,
+  actorId: number,
+  action: 'checkout' | 'query',
+  csrfToken: string,
+  signal: AbortSignal,
+): Promise<{ data: OrderDetail; checkout: EcpayCheckout | null }> {
+  const result = await request<{ data: OrderDetail; checkout?: EcpayCheckout | null } | null>(`/orders/${id}/ecpay/${action}`, {
+    method: 'POST',
+    headers: { 'X-CSRF-TOKEN': csrfToken },
+    signal,
+  }, [200])
+  if (
+    !isOrderDetail(result?.data, null, actorId)
+    || result.data.id !== id
+    || !['processing', 'paid', 'failed'].includes(result.data.status)
+  ) throw new Error('綠界付款回應與所選訂單不符。')
+
+  // 查單及終局不得附帶可提交表單；未知或錯誤表單一律交回原單安全回讀。
+  const checkout = result.checkout
+  if (action === 'query') return { data: result.data, checkout: null }
+  if (result.data.status !== 'processing') {
+    if (checkout !== null) throw new Error('付款終局不可再次結帳。')
+    return { data: result.data, checkout: null }
+  }
+  if (
+    !checkout
+    || checkout.provider !== 'ecpay'
+    || checkout.environment !== 'stage'
+    || checkout.method !== 'POST'
+    || checkout.action !== 'https://payment-stage.ecpay.com.tw/Cashier/AioCheckOut/V5'
+    || !checkout.fields
+    || typeof checkout.fields !== 'object'
+    || Array.isArray(checkout.fields)
+    || !Object.values(checkout.fields).every((field) => typeof field === 'string')
+    || checkout.fields.MerchantTradeNo !== result.data.payment?.merchantTradeNo
+    || checkout.fields.MerchantID !== '3002607'
+    || checkout.fields.TotalAmount !== String(result.data.total)
+    || checkout.fields.ChoosePayment !== 'Credit'
+    || !/^[A-F0-9]{64}$/.test(checkout.fields.CheckMacValue ?? '')
+  ) throw new Error('綠界 Stage 結帳表單不完整。')
+  return { data: result.data, checkout }
 }
 
 // 總部面板只讀取有限頁數，且完整核對回傳的分頁與付款資料。

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Http\Controllers\CatalogController;
 use App\Http\Controllers\HeadquartersPaymentController;
 use App\Http\Controllers\OrderController;
+use App\Http\Controllers\EcpayController;
 use App\Http\Controllers\SessionController;
 use Illuminate\Support\Facades\Route;
 
@@ -33,6 +34,10 @@ Route::prefix('api')
             Route::post('/orders/{order}/payment', [OrderController::class, 'startPayment'])->whereNumber('order');
             Route::post('/orders/{order}/payment/query', [OrderController::class, 'queryPayment'])
                 ->whereNumber('order');
+
+            // 顧客 Stage 操作保留 session 與 CSRF，控制器另核對原單所有權。
+            Route::post('/orders/{order}/ecpay/checkout', [EcpayController::class, 'checkout'])->whereNumber('order');
+            Route::post('/orders/{order}/ecpay/query', [EcpayController::class, 'query'])->whereNumber('order');
 
             // 面板使用同來源登入與 CSRF，控制器在對內外呼前另檢查總部角色。
             Route::get('/mock-payments', [HeadquartersPaymentController::class, 'index']);

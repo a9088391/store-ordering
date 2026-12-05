@@ -81,6 +81,7 @@ if [ "$command" = reset ]; then
         printf '、store_ordering_phpunit'
     fi
     printf '。\n將重建 %s 與 %s。沒有備份就無法還原。\n' "$accounts" "$notification_env"
+    printf '綠界 Stage 外部測試交易不會被取消；本機付款綁定及待出貨資料清除後，不能再由通知或原單查詢恢復。\n'
     printf '請輸入「reset %s」確認：\n' "$project"
     if ! IFS= read -r confirmation || [ "$confirmation" != "reset $project" ]; then
         printf '已取消重設。\n' >&2

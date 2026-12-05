@@ -155,7 +155,7 @@ function updateQuantity(productId: number, event: Event): void {
       </fieldset>
       <fieldset v-if="customer" class="recipient-fields" :disabled="hasPending || storageBlocked || busy">
         <legend>合成收件資料</legend>
-        <p class="notice">請使用合成資料。固定由台北出貨，全部品項有貨才成立並保留庫存；目前尚未開放付款。</p>
+        <p class="notice">請使用合成資料。固定由台北出貨，全部品項有貨才成立並保留庫存；建單後可在原訂單前往綠界測試付款，尚未啟用時會提示。</p>
         <label for="recipient-name">收件姓名</label>
         <input id="recipient-name" v-model="recipient.name" type="text" required autocomplete="off">
         <label for="recipient-address">收件地址</label>

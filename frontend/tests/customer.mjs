@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { verifyEcpayCheckout } from './ecpay.mjs'
 
-// 以既有真實 Chrome 入口驗證兩位顧客；只取消合成訂單，不啟動任何付款。
+// 以既有真實 Chrome 入口驗證兩位顧客；付款僅走受控 fixture，合成原單以取消清理。
 export async function verifyCustomerOrders({ context, page, origin, accounts, submitLogin, expectLogout, expectOrderLayout }) {
   const first = 'customer1@example.test'
   const second = 'customer2@example.test'
@@ -218,6 +219,7 @@ export async function verifyCustomerOrders({ context, page, origin, accounts, su
     await page.getByRole('heading', { name: `訂單 #${firstId}`, exact: true }).waitFor()
     await page.getByText(recipient.address, { exact: true }).waitFor()
     assert.equal(await page.getByRole('button', { name: '發起付款', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: /前往綠界測試付款/ }).count(), 0)
 
     // 取消送達後回應中斷且首次回讀失敗；只能手動重讀，不能自動再取消。
     let failRead = false
@@ -248,6 +250,8 @@ export async function verifyCustomerOrders({ context, page, origin, accounts, su
     await expectOrderLayout(customerPage)
     assert.deepEqual(errors, [])
     console.log('PASS：兩顧客本人查單／直接網址隔離、Unicode 收件邊界、首次回應丟失同鍵重送、同號新世代隔離／換帳號／419 復原、取消未知結果安全回讀、總部無顧客付款入口及五寬版面。')
+    // 沿用已登入顧客與既有版面檢查，不新增登入或放寬來源限流。
+    await verifyEcpayCheckout({ page: customerPage, buyer, origin, foreignOrderId: secondId, expectOrderLayout })
   } catch (error) {
     console.error('顧客測試已知訂單編號', { firstId, secondId })
     throw error

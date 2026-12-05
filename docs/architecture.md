@@ -6,7 +6,11 @@
 - 請求本文最多 64 KiB。PHP 原生解析的 multipart POST 需要可確認的 `Content-Length`。超限或長度無法確認時回傳 `413 PAYLOAD_TOO_LARGE`。
 - Laravel 的 session guard 負責身分，查詢套用門市範圍，PostgreSQL 保障庫存資料約束。庫存資料以明確欄位回傳，後端逐次檢查門市存取權。資料庫 migration 與 PHP HTTP 測試位於 `backend/`。
 - `POST /api/orders` 的店員／總部 JSON 包含 `storeId`、`operationKey` 和 `items`；顧客 JSON 不帶 `storeId`，改帶 `recipient: {name, address}`，固定台北出貨點由伺服器決定。姓名 1–100、地址 1–500 個 Unicode 字元，拒絕純空白、控制與格式字元，原值保存及比較。共用明細包含 `productId` 與 `quantity`，最多 100 個不同商品。數值須為 JSON 正整數，最高 `9007199254740991`。同一使用者以相同鍵及內容重送會回原訂單；顧客本文一併核對收件資料。
-- 顧客使用 `GET /api/products` 選購，`GET /api/orders` 不傳 `storeId`，清單、詳情及取消限本人。顧客單的詳情回傳 `recipient`，目前保留待付款，所有角色均不能對顧客單啟動或查詢模擬付款。顧客會話的 `draftScope` 是跨登入穩定、資料重建即更換的草稿識別，前端以它隔離待確認本文，避免同號新帳號復原舊世代內容。
+- 顧客使用 `GET /api/products` 選購，`GET /api/orders` 不傳 `storeId`，清單、詳情及取消限本人。顧客單的詳情回傳 `recipient` 與 `shipment: null | {status: "pending"}`，總部可按既有授權讀取，所有角色均不能對顧客單啟動或查詢模擬付款。顧客會話的 `draftScope` 是跨登入穩定、資料重建即更換的草稿識別，前端以它隔離待確認本文，避免同號新帳號復原舊世代內容。
+- **綠界 ECPay 測試金流 · 模擬物流**：僅本人顧客可透過受 session／CSRF 保護的 `POST /api/orders/{id}/ecpay/checkout` 取得 `{data, checkout}`。第一次持久化付款意圖、Stage 表單快照及 `processing`；API 重送沿用原 UUID 與 20 位十六進位 `MerchantTradeNo`，不表示綠界允許已登錄交易重開。只有 `processing` 回傳 POST 表單，終局 `checkout: null`，瀏覽器核對本人單號、付款識別、金額及固定 `https://payment-stage.ecpay.com.tw/Cashier/AioCheckOut/V5` 後才使用原生表單離站。處理中訂單只有在當頁已明確發起 checkout、且原生表單尚未嘗試提交時可手動重試；提交前清除旗標，查詢、離頁、換單或會話重新確認也清除，不新增持久化狀態。回站及重新進頁的既有付款只提供原交易查詢。
+- `POST /api/orders/{id}/ecpay/query` 只查已有意圖並回傳 `{data}`，不建立交易。ECPay 付款詳情增加 `provider: "ecpay"`、`environment: "stage"`、`merchantTradeNo`，原門市模擬付款形狀不變。瀏覽器只因明確操作查單；`/?order=id` 只觸發本人詳情 GET，URL 或回站本身不會更新付款。不明回應只回讀原單，不能自動重送表單。
+- Stage 通知 `POST /api/ecpay/notifications` 獨立驗證檢查碼、特店、金額及原交易綁定，再經 Stage HTTPS 查單確認；通知與人工查詢共用有鎖的結果套用。付款成功、扣庫存和唯一待出貨在同一資料庫交易生效；通知重送不重複效果。未知、`SimulatePaid=1`、無法查單都不能確認成功，終局不可反轉。只提供待出貨紀錄，尚無出貨／送達操作。
+- Stage 設定由 `ECPAY_STAGE_ENABLED`、`ECPAY_MERCHANT_ID`、`ECPAY_HASH_KEY`、`ECPAY_HASH_IV`、`ECPAY_RETURN_URL` 注入網站；預設關閉，僅接受官方測試特店 `3002607` 與指定通知路徑的 HTTPS URL。排程器不取得 Stage 憑證。實際對外隔離入口須在啟用前確認授權，設定及官方資料入口見 [README](../README.md#綠界-stage-測試付款)。
 - 訂單清單的 HTTP 入口驗證分頁與篩選 DTO，訂單查詢負責門市範圍、日期與固定排序，最後以回應 DTO 序列化。
 - `GET /api/orders` 可用 `storeId`、`status`、`orderNumber`、`from`、`to`、`page` 和 `perPage` 查詢。`GET /api/orders/{id}` 回傳單筆詳情。`POST /api/orders/{id}/cancel` 取消有效的待付款訂單。所有瀏覽器 POST 都須帶 CSRF token。
 - `POST /api/orders/{id}/payment` 發起付款，`POST /api/orders/{id}/payment/query` 查詢並同步同一付款。訂單應用先保存意圖與固定識別，再呼叫模擬金流，每次外呼最長 3 秒。逾時、查無付款或服務無法連線時，可用人工查詢恢復。
