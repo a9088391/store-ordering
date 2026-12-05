@@ -3,7 +3,7 @@ import { getOrders, isPositiveSafeInteger, type OrderFilters, type OrderPage } f
 import { needsSession } from './workspace'
 
 // 已套用篩選與頁碼屬於工作區，關閉清單畫面仍須保留。
-export function useOrderList(storeId: number, sessionExpired: () => void) {
+export function useOrderList(storeId: number | null, sessionExpired: () => void, actorId?: number) {
   const filters = shallowRef(emptyFilters())
   const filterError = ref('')
   const page = ref(1)
@@ -42,7 +42,7 @@ export function useOrderList(storeId: number, sessionExpired: () => void) {
 
     try {
       // 只用目前請求的總筆數更新分頁控制。
-      const result = await getOrders(storeId, query, currentPage, controller.signal)
+      const result = await getOrders(storeId, query, currentPage, controller.signal, actorId)
       if (controller.signal.aborted) return
       lastPage.value = Math.max(1, Math.ceil(result.meta.total / result.meta.perPage))
       if (currentPage > lastPage.value) {

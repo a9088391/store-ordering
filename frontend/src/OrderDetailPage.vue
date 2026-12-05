@@ -8,7 +8,7 @@ import type { PaymentAction } from './useOrderDetail'
 
 const props = defineProps<{
   orderId: number
-  store: Store
+  store?: Store
   detail: OrderDetail | null
   error: string
   busy: boolean
@@ -39,12 +39,12 @@ const productNames = computed(() => {
           <button class="secondary" type="button" :disabled="busy" @click="emit('cancel')">
             {{ cancelling ? '取消確認中…' : '取消訂單' }}
           </button>
-          <button type="button" :disabled="busy" @click="emit('payment', 'start')">
+          <button v-if="!detail.recipient" type="button" :disabled="busy" @click="emit('payment', 'start')">
             {{ paymentAction === 'start' ? '付款發起中…' : '發起付款' }}
           </button>
         </template>
         <button
-          v-else-if="['processing', 'paid', 'failed'].includes(detail.status)"
+          v-else-if="!detail.recipient && ['processing', 'paid', 'failed'].includes(detail.status)"
           class="secondary" type="button" :disabled="busy" @click="emit('payment', 'query')"
         >{{ paymentAction === 'query' ? '查詢中…' : '查詢付款結果' }}</button>
       </div>
@@ -85,6 +85,14 @@ const productNames = computed(() => {
           </table>
         </div>
         <div class="total"><span>訂單金額</span><strong>TWD {{ numberFormat.format(detail.total) }}</strong></div>
+        <section v-if="detail.recipient" aria-labelledby="recipient-heading">
+          <h2 id="recipient-heading">收件資料</h2>
+          <dl class="order-summary">
+            <dt>收件姓名</dt><dd>{{ detail.recipient.name }}</dd>
+            <dt>收件地址</dt><dd>{{ detail.recipient.address }}</dd>
+          </dl>
+          <p v-if="detail.status === 'awaiting_payment'" class="notice">訂單已成立並保留庫存，目前尚待付款，尚未開放付款功能。取消或到期後會釋放保留庫存。</p>
+        </section>
         <section aria-labelledby="payment-information-heading">
           <h2 id="payment-information-heading">付款資訊</h2>
           <dl class="order-summary">
@@ -112,7 +120,7 @@ const productNames = computed(() => {
         <section aria-labelledby="order-information-heading">
           <h2 id="order-information-heading">訂單資訊</h2>
           <dl class="order-summary">
-            <dt>門市</dt><dd>{{ store.name }}</dd>
+            <dt>{{ detail.recipient ? '固定出貨點' : '門市' }}</dt><dd>{{ store?.name ?? '台北門市' }}</dd>
             <dt>建立人編號</dt><dd>{{ detail.createdBy }}</dd>
             <dt>建立時間</dt><dd><time :datetime="detail.createdAt">{{ dateFormat.format(new Date(detail.createdAt)) }}</time></dd>
             <dt>到期時間</dt><dd><time :datetime="detail.expiresAt">{{ dateFormat.format(new Date(detail.expiresAt)) }}</time></dd>

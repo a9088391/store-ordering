@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { ApiError, getSession, login, logout, type Session } from './api'
 import StoreWorkspace from './StoreWorkspace.vue'
+import CustomerWorkspace from './CustomerWorkspace.vue'
 
 type SessionCheck = 'login' | 'logout' | 'expired'
 
@@ -122,8 +123,18 @@ onUnmounted(() => lifetime.abort())
 
 <template>
   <!-- 驗證後才將帳號的門市工作區掛載，換人或登出時立即卸載。 -->
+  <CustomerWorkspace
+    v-if="session?.user?.role === 'customer'"
+    :key="session.user.draftScope"
+    :draft-scope="session.user.draftScope"
+    :actor-id="session.user.id"
+    :csrf-token="session.csrfToken"
+    :feedback="feedback"
+    @logout="changeSession('logout')"
+    @session-expired="refreshSession('expired')"
+  />
   <StoreWorkspace
-    v-if="session?.user"
+    v-else-if="session?.user"
     :key="session.user.id"
     :role="session.user.role"
     :actor-id="session.user.id"

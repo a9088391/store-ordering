@@ -5,7 +5,8 @@
 - `backend/routes/web.php` 註冊同源 JSON API。登入與登出要帶 `GET /api/session` 回傳的 `csrfToken`，以 `X-CSRF-TOKEN` 送出。登入和登出回應會提供新的 token。
 - 請求本文最多 64 KiB。PHP 原生解析的 multipart POST 需要可確認的 `Content-Length`。超限或長度無法確認時回傳 `413 PAYLOAD_TOO_LARGE`。
 - Laravel 的 session guard 負責身分，查詢套用門市範圍，PostgreSQL 保障庫存資料約束。庫存資料以明確欄位回傳，後端逐次檢查門市存取權。資料庫 migration 與 PHP HTTP 測試位於 `backend/`。
-- `POST /api/orders` 接受含 `storeId`、`operationKey` 和 `items` 的 JSON，明細包含 `productId` 與 `quantity`，最多 100 個不同商品。數值須為 JSON 正整數，最高 `9007199254740991`。同一使用者以相同鍵及內容重送會回原訂單。
+- `POST /api/orders` 的店員／總部 JSON 包含 `storeId`、`operationKey` 和 `items`；顧客 JSON 不帶 `storeId`，改帶 `recipient: {name, address}`，固定台北出貨點由伺服器決定。姓名 1–100、地址 1–500 個 Unicode 字元，拒絕純空白、控制與格式字元，原值保存及比較。共用明細包含 `productId` 與 `quantity`，最多 100 個不同商品。數值須為 JSON 正整數，最高 `9007199254740991`。同一使用者以相同鍵及內容重送會回原訂單；顧客本文一併核對收件資料。
+- 顧客使用 `GET /api/products` 選購，`GET /api/orders` 不傳 `storeId`，清單、詳情及取消限本人。顧客單的詳情回傳 `recipient`，目前保留待付款，所有角色均不能對顧客單啟動或查詢模擬付款。顧客會話的 `draftScope` 是跨登入穩定、資料重建即更換的草稿識別，前端以它隔離待確認本文，避免同號新帳號復原舊世代內容。
 - 訂單清單的 HTTP 入口驗證分頁與篩選 DTO，訂單查詢負責門市範圍、日期與固定排序，最後以回應 DTO 序列化。
 - `GET /api/orders` 可用 `storeId`、`status`、`orderNumber`、`from`、`to`、`page` 和 `perPage` 查詢。`GET /api/orders/{id}` 回傳單筆詳情。`POST /api/orders/{id}/cancel` 取消有效的待付款訂單。所有瀏覽器 POST 都須帶 CSRF token。
 - `POST /api/orders/{id}/payment` 發起付款，`POST /api/orders/{id}/payment/query` 查詢並同步同一付款。訂單應用先保存意圖與固定識別，再呼叫模擬金流，每次外呼最長 3 秒。逾時、查無付款或服務無法連線時，可用人工查詢恢復。

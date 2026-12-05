@@ -74,7 +74,7 @@ final class OrderController
     {
         $draft = OrderDraft::fromRequest($request);
         $actor = $request->user();
-        if (!$actor->canAccessStore($draft->storeId)) {
+        if ($actor->role !== 'customer' && !$actor->canAccessStore($draft->storeId)) {
             abort(404);
         }
 

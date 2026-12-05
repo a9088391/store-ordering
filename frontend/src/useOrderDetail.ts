@@ -74,7 +74,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
 
     try {
       // 切換訂單、門市或帳號會中止舊讀取，只接受仍屬於目前詳情的結果。
-      const order = await getOrder(id, scope.storeId, controller.signal)
+      const order = await getOrder(id, scope.storeId, controller.signal, scope.actorId)
       if (controller.signal.aborted) return
       if (selectedPaymentId && order.payment?.id !== selectedPaymentId) throw new Error('付款識別與先前讀取不符。')
       selectedPaymentId = order.payment?.id
@@ -141,7 +141,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
     try {
       try {
         // 驗證取消成功與所選單號一致後，仍取得最新詳情及庫存。
-        await cancelOrder(order.id, scope.storeId, scope.csrfToken(), scope.signal)
+        await cancelOrder(order.id, scope.storeId, scope.csrfToken(), scope.signal, scope.actorId)
         if (scope.signal.aborted) return
         cancelResult.value = 'cancelled'
       } catch (error) {
@@ -174,7 +174,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
   async function requestPayment(action: PaymentAction): Promise<void> {
     // 只接受目前選取且符合狀態契約的訂單。
     const order = detail.value
-    if (scope.writeBusy() || !order) return
+    if (scope.writeBusy() || !order || order.recipient || scope.storeId === null) return
     if (action === 'start' && order.status !== 'awaiting_payment') return
     if (action === 'query' && !['processing', 'paid', 'failed'].includes(order.status)) return
 

@@ -1,7 +1,8 @@
 import { computed, onMounted, ref, shallowRef, type Ref } from 'vue'
-import { ApiError, createOrder, isPositiveSafeInteger, readOrderDraft, type OrderDetail, type OrderDraft } from './api'
+import { ApiError, createOrder, isPositiveSafeInteger, isRecipient, readOrderDraft, type OrderDetail, type OrderDraft } from './api'
 import { needsSession, type OrderScope } from './workspace'
 import { useInventory } from './useInventory'
+import { useProducts } from './useProducts'
 
 export type DraftLine = { productId: number; name?: string; unitPrice?: number; quantity: string }
 type PendingOrder = { body: string; draft: OrderDraft }
@@ -20,8 +21,15 @@ export function useOrderDraft(
   acceptCreated: (order: OrderDetail) => void,
   completed: (orderId: number, draftCleared: boolean) => void,
 ) {
-  const catalog = useInventory(scope.storeId, scope.sessionExpired, catalogActive)
-  const storageKey = `store-ordering:pending-order:${scope.actorId}:${scope.storeId}`
+  // 客戶的資料重建世代不能退回 numeric ID，避免復原同號舊帳號的本文。
+  if (scope.storeId === null && !scope.draftScope) throw new Error('缺少顧客草稿身分。')
+  const catalog = scope.storeId === null
+    ? useProducts(scope.sessionExpired, catalogActive)
+    : useInventory(scope.storeId, scope.sessionExpired, catalogActive)
+  const storageKey = scope.storeId === null
+    ? `store-ordering:customer-pending-order:${scope.draftScope}`
+    : `store-ordering:pending-order:${scope.actorId}:${scope.storeId}`
+  const recipient = ref({ name: '', address: '' })
   const lines = ref<DraftLine[]>([])
   const productId = ref<number | null>(null)
   const pendingOrder = shallowRef<PendingOrder | null>(null)
@@ -47,6 +55,7 @@ export function useOrderDraft(
         pendingOrder.value = { body, draft }
         // 商品名稱可從目前庫存取得，持久化內容只保存實際送出的欄位。
         lines.value = draft.items.map(({ productId, quantity }) => ({ productId, quantity: String(quantity) }))
+        if (draft.recipient) recipient.value = { ...draft.recipient }
       } else {
         pendingOrder.value = null
       }
@@ -79,7 +88,7 @@ export function useOrderDraft(
 
   // 從目前授權庫存加入品項，數量由草稿列中的原生欄位調整。
   function addLine(): void {
-    if (pendingOrder.value || lines.value.length >= 100) return
+    if (pendingOrder.value || storageBlocked.value || scope.writeBusy() || lines.value.length >= 100) return
     const product = selectedProduct.value
     if (!product) return
     // 草稿切換商品頁時須保留當時顯示的名稱及單價。
@@ -92,7 +101,7 @@ export function useOrderDraft(
     if (!(error instanceof ApiError)) return
     if (error.status === 409 && error.code === 'INSUFFICIENT_STOCK') return '可售庫存不足，請調整品項或數量。'
     if (error.status === 409 && error.code === 'OPERATION_KEY_CONFLICT') return '操作鍵已用於內容不同的訂單，請先確認訂單清單。'
-    if (error.status === 422 && error.code === 'VALIDATION_FAILED') return '品項、數量或金額超出允許範圍，請修正後再試。'
+    if (error.status === 422 && error.code === 'VALIDATION_FAILED') return '品項、數量、金額或收件資料不符合限制，請修正後再試。'
     if (error.status === 413 && error.code === 'PAYLOAD_TOO_LARGE') return '訂單內容超過請求大小限制。'
     if (error.status === 404 && error.code === 'NOT_FOUND') return '找不到可建立訂單的門市，請重新確認門市。'
   }
@@ -116,13 +125,21 @@ export function useOrderDraft(
         items.push({ productId: line.productId, quantity })
       }
 
+      // 收件快照與品項一併驗證，保存後不能再改動原始內容。
+      if (scope.storeId === null && !isRecipient(recipient.value)) {
+        draftFeedback.value = '請填寫收件姓名（1–100 字）及地址（1–500 字），不可只有空白或含控制字元。'
+        return
+      }
+
       try {
         // 若瀏覽器已有未決本文，顯示該筆操作並等待使用者再次確認。
         if (sessionStorage.getItem(storageKey) !== null) {
           restorePending()
           return
         }
-        const draft = { storeId: scope.storeId, operationKey: crypto.randomUUID(), items }
+        const draft: OrderDraft = scope.storeId === null
+          ? { operationKey: crypto.randomUUID(), items, recipient: { ...recipient.value } }
+          : { storeId: scope.storeId, operationKey: crypto.randomUUID(), items }
         const body = JSON.stringify(draft)
         sessionStorage.setItem(storageKey, body)
         attempt = { body, draft }
@@ -143,6 +160,7 @@ export function useOrderDraft(
       if (draftCleared) {
         lines.value = []
         productId.value = null
+        recipient.value = { name: '', address: '' }
       }
       // 把確認與清理結果交給該筆詳情，建立表單只保留草稿錯誤與待確認資訊。
       completed(order.id, draftCleared)
@@ -191,7 +209,7 @@ export function useOrderDraft(
   onMounted(restorePending)
 
   return {
-    catalog, selectableProducts, productId, lines, pendingOrder, storageBlocked, creating, draftFeedback,
+    catalog, selectableProducts, productId, lines, recipient, pendingOrder, storageBlocked, creating, draftFeedback,
     restorePending, addLine, submitOrder, updateQuantity, removeLine, changeCatalogPage,
   }
 }

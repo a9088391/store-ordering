@@ -17,6 +17,7 @@ final readonly class OrderDetailData implements JsonSerializable
         private array $stockLedger,
         private ?OrderPaymentData $payment,
         private array $anomalies,
+        private ?array $recipient,
     ) {
     }
 
@@ -53,13 +54,17 @@ final readonly class OrderDetailData implements JsonSerializable
             ])->all(),
             $payment,
             $anomalies,
+            $order->recipient_name === null ? null : [
+                'name' => $order->recipient_name, 'address' => $order->recipient_address,
+            ],
         );
     }
 
     // 詳情在原有摘要欄位之上擴充明細與歷程，方便介面共用資料格式。
     public function jsonSerialize(): array
     {
-        return get_object_vars($this->summary) + [
+        return get_object_vars($this->summary)
+            + ($this->recipient === null ? [] : ['recipient' => $this->recipient]) + [
             'items' => $this->items,
             'history' => $this->history,
             'stockLedger' => $this->stockLedger,

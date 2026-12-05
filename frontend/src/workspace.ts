@@ -4,7 +4,8 @@ export type WorkspacePage = 'inventory' | 'list' | 'create' | 'detail' | 'paymen
 
 export interface OrderScope {
   actorId: number
-  storeId: number
+  draftScope?: string
+  storeId: number | null
   signal: AbortSignal
   csrfToken: () => string
   writeBusy: () => boolean

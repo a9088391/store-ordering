@@ -4,6 +4,7 @@ import type { OrderFilters, OrderPage } from './api'
 import { dateFormat, numberFormat, statusLabels } from './orderPresentation'
 
 const props = defineProps<{
+  customer: boolean
   filters: OrderFilters
   page: number
   lastPage: number
@@ -35,13 +36,13 @@ function resetFilters(): void {
 <template>
   <section class="order-panel" aria-labelledby="order-list-heading">
     <header class="heading">
-      <h1 id="order-list-heading" tabindex="-1">訂單清單</h1>
+      <h1 id="order-list-heading" tabindex="-1">{{ customer ? '我的訂單' : '訂單清單' }}</h1>
       <button type="button" :disabled="busy" @click="emit('create')">
         {{ hasPending ? '查看待確認訂單' : '建立訂單' }}
       </button>
     </header>
     <p v-if="hasPending" class="notice" role="status">
-      此門市有一筆待確認的訂單。可回到建立訂單畫面，以原內容確認同一筆訂單。
+      {{ customer ? '您' : '此門市' }}有一筆待確認的訂單。可回到建立訂單畫面，以原內容確認同一筆訂單。
     </p>
     <p v-else-if="storageBlocked" class="notice" role="alert">
       無法讀取待確認訂單，請在建立訂單畫面重新讀取。

@@ -14,7 +14,9 @@ use Throwable;
 
 final class SeedDemo extends Command
 {
-    protected $signature = 'store-ordering:seed-demo {accounts : Path to the private accounts JSON file}';
+    protected $signature = 'store-ordering:seed-demo {accounts : Path to the private accounts JSON file}
+        {--upgrade-accounts : Prepare a host-created staging file without creating customer users}
+        {--staff-only : Keep the isolated load fixture limited to operational accounts}';
 
     protected $description = '初始化示範門市、商品、庫存與帳號';
 
@@ -22,15 +24,24 @@ final class SeedDemo extends Command
         'hq@example.test' => ['name' => '總部人員', 'role' => 'headquarters', 'store' => null],
         'taipei@example.test' => ['name' => '台北門市店員', 'role' => 'staff', 'store' => '台北門市'],
         'taichung@example.test' => ['name' => '台中門市店員', 'role' => 'staff', 'store' => '台中門市'],
+        'customer1@example.test' => ['name' => '示範顧客一', 'role' => 'customer', 'store' => null],
+        'customer2@example.test' => ['name' => '示範顧客二', 'role' => 'customer', 'store' => null],
     ];
 
     // 在本案展示資料庫初始化，並以固定訊息避免把憑證或 SQL 繫結值送入輸出。
     public function handle(): int
     {
+        // 負載與顧客升級用途互斥，避免三帳號驗收夾具被意外擴充。
+        if ($this->option('staff-only') && $this->option('upgrade-accounts')) {
+            $this->error('負載帳號模式不可同時升級顧客。');
+
+            return self::FAILURE;
+        }
+
         // 僅接受完整的私有憑證檔，檔案有問題時不開始資料庫操作。
         $passwords = $this->readPasswords((string) $this->argument('accounts'));
         if ($passwords === null) {
-            $this->error('初始帳號檔必須是包含三組有效憑證的 0600 JSON 檔案。');
+            $this->error('初始帳號檔必須是包含完整有效憑證的 0600 JSON 檔案。');
 
             return self::FAILURE;
         }
@@ -47,7 +58,20 @@ final class SeedDemo extends Command
             }
 
             // 將初始化視為整筆操作，與同時進行的另一個初始化命令依序執行。
-            DB::transaction(fn () => $this->insertDemo($passwords));
+            DB::transaction(function () use ($passwords): void {
+                // 準備階段不建立顧客；主機發布完整憑證後，正式播種才能寫入顧客。
+                if ($this->option('upgrade-accounts')) {
+                    DB::select('SELECT pg_advisory_xact_lock(3, 0)');
+                    if (count($passwords) === 3) {
+                        $this->insertDemo($passwords);
+                        $this->upgradePasswords($passwords);
+                    }
+                    return;
+                }
+
+                // 正式播種僅讀取已發布的完整憑證，不改寫主機檔案。
+                $this->insertDemo($passwords);
+            });
         } catch (DomainException) {
             $this->error('既有示範帳號的密碼或門市範圍與初始設定不符。');
 
@@ -58,7 +82,7 @@ final class SeedDemo extends Command
             return self::FAILURE;
         }
 
-        $this->info('示範資料已備妥。');
+        $this->info($this->option('upgrade-accounts') ? '示範帳號已準備，尚未新增顧客。' : '示範資料已備妥。');
 
         return self::SUCCESS;
     }
@@ -91,8 +115,7 @@ final class SeedDemo extends Command
             $passwords = json_decode($content, true, depth: 4, flags: JSON_THROW_ON_ERROR);
             if (
                 !is_array($passwords)
-                || count($passwords) !== count(self::ACCOUNTS)
-                || array_diff_key(self::ACCOUNTS, $passwords) !== []
+                || !$this->validAccountKeys($passwords)
             ) {
                 return null;
             }
@@ -106,6 +129,59 @@ final class SeedDemo extends Command
             return $passwords;
         } catch (JsonException) {
             return null;
+        } finally {
+            fclose($file);
+        }
+    }
+
+    // 一般展示嚴格接受五組；負載維持三組，只有明示升級才接受舊三組檔。
+    private function validAccountKeys(array $passwords): bool
+    {
+        $expected = $this->option('staff-only') ? array_slice(self::ACCOUNTS, 0, 3, true) : self::ACCOUNTS;
+        if (count($passwords) === count($expected) && array_diff_key($expected, $passwords) === []) {
+            return true;
+        }
+
+        return !$this->option('staff-only')
+            && $this->option('upgrade-accounts')
+            && count($passwords) === 3
+            && array_diff_key(array_slice(self::ACCOUNTS, 0, 3, true), $passwords) === [];
+    }
+
+    // 只補舊版缺少的兩組憑證；既有顧客缺憑證必須還原備份，不能重產密碼。
+    private function upgradePasswords(#[SensitiveParameter] array $passwords): void
+    {
+        $customers = array_slice(self::ACCOUNTS, 3, null, true);
+        if (DB::table('users')->whereIn('email', array_keys($customers))->exists()) {
+            throw new DomainException();
+        }
+
+        // 每個新密碼獨立產生且不與舊值相同，舊密碼保持原始位元組。
+        foreach (array_keys($customers) as $email) {
+            do {
+                $password = bin2hex(random_bytes(18));
+            } while (in_array($password, $passwords, true));
+            $passwords[$email] = $password;
+        }
+
+        // 僅覆寫主機預建的暫存 inode，保留 UID／GID／0600；中斷時正式檔仍完整。
+        $path = (string) $this->argument('accounts');
+        $file = @fopen($path, 'r+b');
+        if ($file === false) {
+            throw new DomainException();
+        }
+        try {
+            $stat = fstat($file);
+            $content = json_encode($passwords, JSON_THROW_ON_ERROR) . "\n";
+            if (
+                $stat === false
+                || ($stat['mode'] & 0177777) !== 0100600
+                || !ftruncate($file, 0)
+                || fwrite($file, $content) !== strlen($content)
+                || !fflush($file)
+            ) {
+                throw new DomainException();
+            }
         } finally {
             fclose($file);
         }
@@ -141,7 +217,7 @@ final class SeedDemo extends Command
             ->keyBy('email');
         $createdAt = now();
         $newUsers = [];
-        foreach (self::ACCOUNTS as $email => $account) {
+        foreach (array_intersect_key(self::ACCOUNTS, $passwords) as $email => $account) {
             $storeId = $account['store'] === null ? null : (int) $stores[$account['store']];
             $user = $users->get($email);
 
@@ -169,6 +245,8 @@ final class SeedDemo extends Command
             ];
         }
 
-        DB::table('users')->insert($newUsers);
+        if ($newUsers !== []) {
+            DB::table('users')->insert($newUsers);
+        }
     }
 }

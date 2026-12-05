@@ -9,7 +9,7 @@ import { useOrderDraft } from './useOrderDraft'
 import { useOrderList } from './useOrderList'
 import type { OrderScope, WorkspacePage } from './workspace'
 
-const props = defineProps<{ store: Store; actorId: number; csrfToken: string }>()
+const props = defineProps<{ store?: Store; actorId: number; draftScope?: string; csrfToken: string }>()
 const page = defineModel<WorkspacePage>('page', { required: true })
 const emit = defineEmits<{ sessionExpired: []; stockChanged: []; busy: [active: boolean] }>()
 
@@ -17,10 +17,11 @@ const emit = defineEmits<{ sessionExpired: []; stockChanged: []; busy: [active: 
 const lifetime = new AbortController()
 const createdFeedback = ref('')
 const { filters, filterError, page: listPage, lastPage, list, listError, applyFilters, refreshList } =
-  useOrderList(props.store.id, sessionExpired)
+  useOrderList(props.store?.id ?? null, sessionExpired, props.actorId)
 const scope: OrderScope = {
   actorId: props.actorId,
-  storeId: props.store.id,
+  draftScope: props.draftScope,
+  storeId: props.store?.id ?? null,
   signal: lifetime.signal,
   // 送出當下才取目前 token；重讀會話後不重用舊 token。
   csrfToken: () => props.csrfToken,
@@ -36,7 +37,7 @@ const {
 const catalogActive = computed(() => page.value === 'create')
 const {
   catalog: { data: catalog, failed: catalogError, page: productPage, lastPage: productLastPage, refresh: refreshCatalog },
-  selectableProducts, productId, lines, pendingOrder, storageBlocked, creating, draftFeedback,
+  selectableProducts, productId, lines, recipient, pendingOrder, storageBlocked, creating, draftFeedback,
   restorePending, addLine, submitOrder, updateQuantity, removeLine, changeCatalogPage,
 } = useOrderDraft(scope, catalogActive, acceptCreated, showCreatedOrder)
 const writeBusy = computed(() => creating.value || cancelling.value || paymentAction.value !== null)
@@ -97,6 +98,7 @@ function cancelCreate(): void {
     lines.value = []
     productId.value = null
     draftFeedback.value = ''
+    recipient.value = { name: '', address: '' }
   }
   returnToList()
 }
@@ -126,6 +128,7 @@ onBeforeUnmount(() => lifetime.abort())
 <template>
   <OrderListPage
     v-if="page === 'list'"
+    :customer="!store"
     :filters="filters"
     :page="listPage"
     :last-page="lastPage"
@@ -144,6 +147,8 @@ onBeforeUnmount(() => lifetime.abort())
   <CreateOrderPage
     v-else-if="page === 'create'"
     v-model:product-id="productId"
+    v-model:recipient="recipient"
+    :customer="!store"
     :products="selectableProducts"
     :catalog="catalog"
     :catalog-error="catalogError"

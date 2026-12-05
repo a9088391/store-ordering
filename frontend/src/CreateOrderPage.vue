@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { InventoryItem, InventoryPage } from './api'
+import type { Product, ProductPage, Recipient } from './api'
 import { numberFormat } from './orderPresentation'
 import { parseDraftQuantity, type DraftLine } from './useOrderDraft'
 
 const props = defineProps<{
-  products: InventoryItem[]
+  customer: boolean
+  products: Product[]
   lines: DraftLine[]
-  catalog: InventoryPage | null
+  catalog: ProductPage | null
   catalogError: boolean
   productPage: number
   productLastPage: number
@@ -18,6 +19,7 @@ const props = defineProps<{
   feedback: string
 }>()
 const productId = defineModel<number | null>('productId', { required: true })
+const recipient = defineModel<Recipient>('recipient', { required: true })
 const emit = defineEmits<{
   back: []
   cancel: []
@@ -73,7 +75,7 @@ function updateQuantity(productId: number, event: Event): void {
 
     <form class="order-form" @submit.prevent="emit('submit')">
       <p v-if="hasPending" class="notice" role="status">
-        此門市有一筆待確認的訂單。確認會使用相同品項、數量及操作鍵。
+        {{ customer ? '您' : '此門市' }}有一筆待確認的訂單。確認會使用相同品項、數量{{ customer ? '、收件資料' : '' }}及操作鍵。
       </p>
       <template v-else>
         <p v-if="catalogError" class="notice" role="alert">無法讀取商品，請重試。</p>
@@ -150,6 +152,15 @@ function updateQuantity(productId: number, event: Event): void {
           </table>
         </div>
         <p v-else class="notice">尚未新增品項。</p>
+      </fieldset>
+      <fieldset v-if="customer" class="recipient-fields" :disabled="hasPending || storageBlocked || busy">
+        <legend>合成收件資料</legend>
+        <p class="notice">請使用合成資料。固定由台北出貨，全部品項有貨才成立並保留庫存；目前尚未開放付款。</p>
+        <label for="recipient-name">收件姓名</label>
+        <input id="recipient-name" v-model="recipient.name" type="text" required autocomplete="off">
+        <label for="recipient-address">收件地址</label>
+        <input id="recipient-address" v-model="recipient.address" type="text" required autocomplete="off">
+        <p class="notice">姓名 1–100 字、地址 1–500 字，不可只有空白或含控制字元。</p>
       </fieldset>
       <div class="total">
         <span>預估訂單金額</span><strong>{{ total === null ? '—' : `TWD ${numberFormat.format(total)}` }}</strong>

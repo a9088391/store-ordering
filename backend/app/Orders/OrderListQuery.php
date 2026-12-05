@@ -14,7 +14,7 @@ final class OrderListQuery
     public function handle(User $actor, OrderListFilters $filters, int $page, int $perPage): LengthAwarePaginator
     {
         // 店員省略門市也只會看到自己的門市；明確越權的門市與不存在同樣回 404。
-        $orders = $actor->restrictStores(DB::table('orders'), 'store_id');
+        $orders = $actor->restrictOrders(DB::table('orders'));
         if ($filters->storeId !== null) {
             if (!$actor->canAccessStore($filters->storeId)) {
                 abort(404);

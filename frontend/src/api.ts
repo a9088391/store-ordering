@@ -1,7 +1,11 @@
 type SessionUser = {
   id: number
   name: string
-} & ({ role: 'headquarters'; storeId: null } | { role: 'staff'; storeId: number })
+} & (
+  { role: 'headquarters'; storeId: null }
+  | { role: 'staff'; storeId: number }
+  | { role: 'customer'; storeId: null; draftScope: string }
+)
 
 export interface Session {
   user: SessionUser | null
@@ -18,10 +22,18 @@ export interface Store {
   name: string
 }
 
-export interface InventoryItem {
+export interface Product {
   id: number
   name: string
   price: number
+}
+
+export interface ProductPage {
+  data: Product[]
+  meta: { page: number; perPage: number; total: number }
+}
+
+export interface InventoryItem extends Product {
   onHand: number
   available: number
 }
@@ -46,11 +58,15 @@ export interface OrderItemInput {
   quantity: number
 }
 
-export interface OrderDraft {
-  storeId: number
+export interface Recipient {
+  name: string
+  address: string
+}
+
+export type OrderDraft = {
   operationKey: string
   items: OrderItemInput[]
-}
+} & ({ storeId: number; recipient?: never } | { storeId?: never; recipient: Recipient })
 
 interface OrderSummary {
   id: number
@@ -118,6 +134,7 @@ export interface PaymentDispatch {
 }
 
 export interface OrderDetail extends OrderSummary {
+  recipient?: Recipient
   items: (OrderItemInput & { name: string; unitPrice: number; subtotal: number })[]
   history: { status: OrderStatus; occurredAt: string }[]
   stockLedger: (OrderItemInput & { type: 'reserved' | 'released' | 'deducted'; occurredAt: string })[]
@@ -171,6 +188,12 @@ function isSessionUser(user: unknown): user is SessionUser {
     && typeof candidate.name === 'string'
     && (
       (candidate.role === 'headquarters' && candidate.storeId === null)
+      || (
+        candidate.role === 'customer'
+        && candidate.storeId === null
+        && typeof candidate.draftScope === 'string'
+        && /^[0-9a-f]{64}$/.test(candidate.draftScope)
+      )
       || (candidate.role === 'staff' && Number.isSafeInteger(candidate.storeId))
     )
   )
@@ -243,10 +266,13 @@ export function isPositiveSafeInteger(value: unknown): value is number {
 }
 
 // 核對保存的操作本文仍符合目前門市及品項限制，避免重送不完整資料。
-export function readOrderDraft(body: string, storeId: number): OrderDraft {
+export function readOrderDraft(body: string, storeId: number | null): OrderDraft {
   const draft = JSON.parse(body) as OrderDraft | null
   if (
-    draft?.storeId !== storeId
+    !draft
+    || (storeId === null
+      ? Object.hasOwn(draft, 'storeId') || !isRecipient(draft.recipient)
+      : draft.storeId !== storeId)
     || typeof draft.operationKey !== 'string'
     || draft.operationKey.length === 0
     || !Array.isArray(draft.items)
@@ -267,6 +293,40 @@ export function readOrderDraft(body: string, storeId: number): OrderDraft {
   return draft
 }
 
+// 收件資料保留原值；依 Unicode 字元數限制，拒絕控制字元、格式字元及純空白。
+export function isRecipient(value: unknown): value is Recipient {
+  if (typeof value !== 'object' || value === null) return false
+  const recipient = value as Partial<Recipient>
+  // 逐欄驗證原值，不能把截短或清理後的文字當作相同操作本文。
+  return Object.keys(value).length === 2 && ([['name', 100], ['address', 500]] as const).every(([field, limit]) => {
+    // 與後端採相同字元邊界，避免儲存無法再次送出的本文。
+    const text = recipient[field]
+    return typeof text === 'string'
+      && [...text].length >= 1
+      && [...text].length <= limit
+      && !/[\p{Cc}\p{Cf}]/u.test(text)
+      && /[^\p{Z}\s]/u.test(text)
+  })
+}
+
+// 顧客商品目錄不提供門市庫存；只接受可顯示的價格及完整分頁。
+export async function getProducts(page: number, signal: AbortSignal): Promise<ProductPage> {
+  const result = await request<ProductPage | null>(`/products?page=${page}`, { signal })
+  if (
+    !Array.isArray(result?.data)
+    || result.meta?.page !== page
+    || !isPositiveSafeInteger(result.meta.perPage)
+    || result.meta.perPage > 100
+    || (result.meta.total !== 0 && !isPositiveSafeInteger(result.meta.total))
+    || !result.data.every((product) => (
+      isPositiveSafeInteger(product?.id)
+      && typeof product.name === 'string'
+      && isPositiveSafeInteger(product.price)
+    ))
+  ) throw new Error('商品目錄回應不完整。')
+  return result
+}
+
 // 驗證日期可顯示為台北時間，且 API 保持 UTC 時間格式。
 function isUtcTimestamp(value: unknown): boolean {
   return (
@@ -277,9 +337,12 @@ function isUtcTimestamp(value: unknown): boolean {
 }
 
 // 門市範圍及摘要欄位相符，才可顯示訂單或進行後續操作。
-function isOrderSummary(order: OrderSummary | null | undefined, storeId: number): order is OrderSummary {
+function isOrderSummary(order: OrderSummary | null | undefined, storeId: number | null, actorId?: number): order is OrderSummary {
   return (
-    order?.storeId === storeId
+    order !== null
+    && order !== undefined
+    && (storeId === null ? order.createdBy === actorId : order.storeId === storeId)
+    && isPositiveSafeInteger(order.storeId)
     && isPositiveSafeInteger(order.id)
     && isPositiveSafeInteger(order.createdBy)
     && isPositiveSafeInteger(order.total)
@@ -353,9 +416,10 @@ function hasValidAnomalies(anomalies: unknown): anomalies is PaymentAnomaly[] {
 }
 
 // 一併檢查明細及歷程結構，避免把不完整的成功回應當成已確認的寫入。
-function isOrderDetail(order: OrderDetail | null | undefined, storeId: number): order is OrderDetail {
+function isOrderDetail(order: OrderDetail | null | undefined, storeId: number | null, actorId?: number): order is OrderDetail {
   return (
-    isOrderSummary(order, storeId)
+    isOrderSummary(order, storeId, actorId)
+    && (order.recipient === undefined ? storeId !== null : isRecipient(order.recipient))
     && Array.isArray(order.items)
     && order.items.length > 0
     && order.items.length <= 100
@@ -395,12 +459,14 @@ function isMockPayment(payment: MockPayment | null | undefined): payment is Mock
 
 // 只送出已套用且有值的篩選條件，回應必須對應此次頁碼及門市。
 export async function getOrders(
-  storeId: number,
+  storeId: number | null,
   filters: OrderFilters,
   page: number,
   signal: AbortSignal,
+  actorId?: number,
 ): Promise<OrderPage> {
-  const params = new URLSearchParams({ storeId: String(storeId), page: String(page) })
+  const params = new URLSearchParams({ page: String(page) })
+  if (storeId !== null) params.set('storeId', String(storeId))
   for (const [name, value] of Object.entries(filters)) {
     if (value !== '') params.set(name, value)
   }
@@ -413,15 +479,15 @@ export async function getOrders(
     || !isPositiveSafeInteger(result.meta.perPage)
     || result.meta.perPage > 100
     || (result.meta.total !== 0 && !isPositiveSafeInteger(result.meta.total))
-    || !result.data.every((order) => isOrderSummary(order, storeId))
+    || !result.data.every((order) => isOrderSummary(order, storeId, actorId))
   ) throw new Error('訂單清單回應不完整。')
   return result
 }
 
 // 詳情以所選單號與目前門市核對，避免替換成其他訂單。
-export async function getOrder(id: number, storeId: number, signal: AbortSignal): Promise<OrderDetail> {
+export async function getOrder(id: number, storeId: number | null, signal: AbortSignal, actorId?: number): Promise<OrderDetail> {
   const result = await request<{ data: OrderDetail } | null>(`/orders/${id}`, { signal })
-  if (!isOrderDetail(result?.data, storeId) || result.data.id !== id) {
+  if (!isOrderDetail(result?.data, storeId, actorId) || result.data.id !== id) {
     throw new Error('訂單詳情回應不完整。')
   }
   return result.data
@@ -445,7 +511,11 @@ export async function createOrder(
   // 建單回應可能依商品識別重新排序；以品項識別核對內容。
   const submitted = new Map(draft.items.map(({ productId, quantity }) => [productId, quantity]))
   if (
-    !isOrderDetail(result?.data, draft.storeId)
+    !isOrderDetail(result?.data, draft.storeId ?? null, actorId)
+    || (draft.recipient !== undefined && (
+      result.data.recipient?.name !== draft.recipient.name
+      || result.data.recipient?.address !== draft.recipient.address
+    ))
     || result.data.createdBy !== actorId
     || result.data.items.length !== submitted.size
   ) throw new Error('建單回應與提交內容不符。')
@@ -461,9 +531,10 @@ export async function createOrder(
 // 成功取消只接受原訂單已進入取消狀態的回應。
 export async function cancelOrder(
   id: number,
-  storeId: number,
+  storeId: number | null,
   csrfToken: string,
   signal: AbortSignal,
+  actorId?: number,
 ): Promise<OrderDetail> {
   const result = await request<{ data: OrderDetail } | null>(`/orders/${id}/cancel`, {
     method: 'POST',
@@ -471,7 +542,7 @@ export async function cancelOrder(
     signal,
   }, [200])
   if (
-    !isOrderDetail(result?.data, storeId)
+    !isOrderDetail(result?.data, storeId, actorId)
     || result.data.id !== id
     || result.data.status !== 'cancelled'
   ) throw new Error('取消回應與所選訂單不符。')

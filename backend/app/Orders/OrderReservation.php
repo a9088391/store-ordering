@@ -76,7 +76,11 @@ final class OrderReservation
                     ->map(static fn (mixed $quantity): int => (int) $quantity)
                     ->all();
 
-                if ($existingItems !== $draft->items) {
+                if (
+                    $existingItems !== $draft->items
+                    || $existing->recipient_name !== $draft->recipientName
+                    || $existing->recipient_address !== $draft->recipientAddress
+                ) {
                     return OrderConflict::OperationKey;
                 }
 
@@ -113,6 +117,8 @@ final class OrderReservation
                 'store_id' => $draft->storeId,
                 'created_by' => $actor->id,
                 'operation_key' => $key,
+                'recipient_name' => $draft->recipientName,
+                'recipient_address' => $draft->recipientAddress,
                 'status' => 'awaiting_payment',
                 'total' => $total,
                 'created_at' => $createdAt,
@@ -131,7 +137,7 @@ final class OrderReservation
         // 取得共享列鎖後才查詢歷程；狀態更新需要與此鎖互斥的列鎖。
         return DB::transaction(function () use ($actor, $orderId): OrderDetailData {
             $row = $actor
-                ->restrictStores(DB::table('orders'), 'store_id')
+                ->restrictOrders(DB::table('orders'))
                 ->where('id', $orderId)
                 ->sharedLock()
                 ->first();
@@ -162,12 +168,15 @@ final class OrderReservation
     // 鎖內決定是否能發起付款；回傳外呼資料前先提交狀態、歷程及建立待辦。
     public function preparePayment(User $actor, int $orderId, bool $start): PaymentData|OrderDetailData|OrderConflict
     {
+        abort_if($actor->role === 'customer', 404);
         $storeId = $this->authorizedStoreId($actor, $orderId);
 
         // 與取消及到期使用相同鎖序；逾時的發起請求仍須提交整筆到期釋放。
         return DB::transaction(function () use ($storeId, $orderId, $start): PaymentData|OrderDetailData|OrderConflict {
             $this->lockStore($storeId);
             $order = $this->lockOrder($orderId);
+            // 顧客結帳不接入舊模擬金流，即使總部或店員代操作也必須拒絕。
+            abort_if($order->recipient_name !== null, 404);
             if ($start && $order->status === 'awaiting_payment') {
                 $now = $this->databaseNow();
                 $this->settleAwaitingOrder($order, cancelBeforeDeadline: false, now: $now);
@@ -387,7 +396,7 @@ final class OrderReservation
     private function authorizedStoreId(User $actor, int $orderId): int
     {
         $storeId = $actor
-            ->restrictStores(DB::table('orders'), 'store_id')
+            ->restrictOrders(DB::table('orders'))
             ->where('id', $orderId)
             ->value('store_id');
         if ($storeId === null) {

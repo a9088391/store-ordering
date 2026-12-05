@@ -84,9 +84,47 @@ case "$1 $2" in
                 fi
                 ;;
             *' down ') ;;
+            *' php artisan store-ordering:seed-demo '*)
+                [ "$RESET_TEST_CASE" = success ]
+                # 準備只能改暫存單檔，正式播種只讀已由主機發布的五組帳號。
+                previous= mount=
+                for argument in "$@"; do
+                    if [ "$previous" = -v ]; then mount="$argument"; fi
+                    previous="$argument"
+                done
+                case " $* " in
+                    *' --upgrade-accounts '*)
+                        case "$mount" in
+                            "$PWD"/.local/test/.accounts-upgrade.*:/setup/accounts.json) ;;
+                            *) printf '準備必須僅掛載主機暫存帳號單檔。\n' >&2; exit 91 ;;
+                        esac
+                        fixture="${mount%:/setup/accounts.json}"
+                        if [ "${RESET_PREPARE_FAILURE:-}" = yes ]; then
+                            printf '{' > "$fixture"
+                            exit 9
+                        fi
+                        if ! grep -Fq 'customer1@example.test' .local/test/accounts.json; then
+                            content="$(cat "$fixture")"
+                            printf '%s\n' "${content%?},\"customer1@example.test\":\"synthetic-one\",\"customer2@example.test\":\"synthetic-two\"}" > "$fixture"
+                        fi
+                        ;;
+                    *)
+                        case "$mount" in
+                            "$PWD"/.local/test/.accounts-upgrade.*:/setup/accounts.json:ro) ;;
+                            *) printf '正式播種必須唯讀掛載已準備的帳號單檔。\n' >&2; exit 92 ;;
+                        esac
+                        fixture="${mount%:/setup/accounts.json:ro}"
+                        cmp "$fixture" .local/test/accounts.json
+                        grep -Fq 'customer1@example.test' .local/test/accounts.json
+                        if [ "${RESET_SEED_FAILURE:-}" = yes ]; then exit 9; fi
+                        ;;
+                esac
+                ;;
             *)
                 [ "$RESET_TEST_CASE" = success ]
-                grep -Fxq 'volume rm store-ordering-test_postgres-data' "$RESET_TEST_LOG"
+                if [ "${RESET_UP_RETRY:-}" != yes ]; then
+                    grep -Fxq 'volume rm store-ordering-test_postgres-data' "$RESET_TEST_LOG"
+                fi
                 ;;
         esac
         ;;
@@ -237,20 +275,48 @@ grep -Fq '請先復原 .local/test/accounts.json' up.log
 
 # 確認後以替身核對停機、清除、初始化及上線順序，並檢查新私密檔已生成。
 : > "$RESET_TEST_LOG"
-printf 'reset store-ordering-test\n' | RESET_TEST_CASE=success bin/local test reset > reset.log 2>&1
-awk '
+if ! printf 'reset store-ordering-test\n' | RESET_TEST_CASE=success bin/local test reset > reset.log 2>&1; then
+    cat reset.log
+    exit 1
+fi
+if ! awk '
     / down$/ { if (step != 0) exit 1; step = 1 }
     /^volume rm store-ordering-test_postgres-data$/ { if (step != 1) exit 1; step = 2 }
     / up -d --wait db$/ { if (step != 2) exit 1; step = 3 }
     /db bash \/opt\/store-ordering\/init-db.sh$/ { if (step != 3) exit 1; step = 4 }
     /app php artisan migrate --force$/ { if (step != 4) exit 1; step = 5 }
     /mock-payment php artisan migrate --force/ { if (step != 5) exit 1; step = 6 }
-    /php artisan store-ordering:seed-demo/ { if (step != 6) exit 1; step = 7 }
-    /up -d --wait --no-build --pull never app scheduler/ { if (step != 7) exit 1; step = 8 }
-    END { if (step != 8) exit 1 }
-' "$RESET_TEST_LOG"
+    /php artisan store-ordering:seed-demo.*--upgrade-accounts/ { if (step != 6) exit 1; step = 7; next }
+    /php artisan store-ordering:seed-demo/ { if (step != 7) exit 1; step = 8 }
+    /up -d --wait --no-build --pull never app scheduler/ { if (step != 8) exit 1; step = 9 }
+    END { if (step != 9) exit 1 }
+' "$RESET_TEST_LOG"; then
+    cat "$RESET_TEST_LOG"
+    exit 1
+fi
 grep -Fq '網站 http://127.0.0.1:8011，初始帳密 .local/test/accounts.json' reset.log
 grep -Fq 'hq@example.test' .local/test/accounts.json
 grep -Eq '^STORE_ORDERING_PAYMENT_HMAC_KEY=[0-9a-f]{64}$' .local/test/payment-notifications.env
 test ! -e /tmp/store-ordering-test.local.lock
+# 準備中斷不能發布半份檔；正式播種失敗後仍保留已發布憑證，兩者皆可沿原值重跑。
+cp -p .local/test/accounts.json accounts-baseline.json
+owner="$(ls -dn .local/test/accounts.json | awk '{ print $3 ":" $4 ":" substr($1, 2, 9) }')"
+for failure in RESET_PREPARE_FAILURE RESET_SEED_FAILURE; do
+    : > "$RESET_TEST_LOG"
+    if env "$failure=yes" RESET_UP_RETRY=yes RESET_TEST_CASE=success bin/local test up > retry.log 2>&1; then exit 1; fi
+    cmp accounts-baseline.json .local/test/accounts.json
+    if compgen -G '.local/test/.accounts-upgrade.*' >/dev/null; then exit 1; fi
+    ! grep -Fq 'up -d --wait --no-build --pull never app scheduler' "$RESET_TEST_LOG" || exit 1
+    if [ "$failure" = RESET_PREPARE_FAILURE ]; then
+        grep -Fq -- '--upgrade-accounts' "$RESET_TEST_LOG"
+    else
+        grep -Fq '/setup/accounts.json:ro' "$RESET_TEST_LOG"
+    fi
+    if ! RESET_UP_RETRY=yes RESET_TEST_CASE=success bin/local test up > retry.log 2>&1; then
+        cat retry.log
+        exit 1
+    fi
+    cmp accounts-baseline.json .local/test/accounts.json
+    test "$(ls -dn .local/test/accounts.json | awk '{ print $3 ":" $4 ":" substr($1, 2, 9) }')" = "$owner"
+done
 printf '確認、目標保護、中斷復原與重設順序測試通過。\n'

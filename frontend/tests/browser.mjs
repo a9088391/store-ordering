@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { chromium } from 'playwright-core'
+import { verifyCustomerOrders } from './customer.mjs'
 
 const origin = 'http://127.0.0.1:8011'
 const testCookie = 'store_ordering_test_session'
@@ -273,7 +274,7 @@ try {
   }
   // 先確認三組測試帳密都存在，以免中途浪費登入額度。
   const emails = ['hq@example.test', 'taipei@example.test', 'taichung@example.test']
-  for (const email of emails) {
+  for (const email of [...emails, 'customer1@example.test', 'customer2@example.test']) {
     assert.equal(typeof accounts[email], 'string')
     assert.notEqual(accounts[email].length, 0)
     fixturePasswords.push(accounts[email])
@@ -1088,6 +1089,9 @@ try {
   assert.equal(coffeeAfterDispatch.available, coffee.available)
 
   // 確認主要流程沒有未捕捉的頁面例外。
+  phase = '兩位顧客下單、本人查單與未知結果復原'
+  await verifyCustomerOrders({ context, page, origin, accounts, submitLogin, expectLogout, expectOrderLayout })
+
   phase = '確認頁面執行狀態'
   assert.deepEqual(pageErrors, [])
   console.log('PASS：登入、登出、重載、總部與兩店庫存、訂單／付款查詢、通知延遲及重送、焦點與 320/390/480/481/1280 手機／桌機版面。')

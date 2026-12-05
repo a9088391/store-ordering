@@ -21,7 +21,18 @@ final class SessionController
         $user = $request->user();
         $sessionUser = $user === null
             ? null
-            : new SessionUserData($user->id, $user->name, $user->role, $user->store_id);
+            : new SessionUserData(
+                $user->id,
+                $user->name,
+                $user->role,
+                $user->store_id,
+                // 顧客草稿綁定帳號資料列生命週期，重設後重用數字識別也不能復原舊收件資料。
+                $user->role === 'customer' ? hash_hmac(
+                    'sha256',
+                    'customer-draft:' . $user->id . ':' . $user->getRawOriginal('created_at'),
+                    (string) config('app.key'),
+                ) : null,
+            );
 
         return response()->json(
             new SessionData($sessionUser, $request->session()->token()),

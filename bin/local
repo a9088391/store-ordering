@@ -118,7 +118,8 @@ if [ "$command" != ps ]; then
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    trap 'rmdir -- "$lock"' EXIT
+    trap '[ -z "${accounts_temporary:-}" ] || rm -f -- "$accounts_temporary";
+        [ -z "${accounts_publish:-}" ] || rm -f -- "$accounts_publish"; rmdir -- "$lock"' EXIT
 fi
 
 # 讓私密值一律來自本模式的檔案，避免 Compose 優先套用外部 shell 的同名變數。
@@ -194,7 +195,7 @@ prepare_runtime() {
     volume_identity="$PWD|${runtime_digest%% *}"
 }
 
-# 產生三個示範密碼；檔案只在初始化的單次容器中以唯讀方式掛載。
+# 先建立三個營運帳號；顧客憑證由暫存檔準備完成後才原子發布。
 prepare_accounts() {
     local hq taipei taichung existing_volume
     # 缺檔且已有資料時要求還原既有帳密。
@@ -256,6 +257,39 @@ prepare_notification_key() {
     chmod 600 "$notification_env"
 }
 
+# 僅比較數字 UID／GID 與九個權限位，不讀取私密內容或依賴平台各異的 stat 參數。
+account_file_identity() {
+    LC_ALL=C ls -dn -- "$1" | awk '{ print $3 ":" $4 ":" substr($1, 2, 9) }'
+}
+
+# 容器只能改主機預建的暫存單檔；發布前中斷不會留下已入庫卻遺失的顧客密碼。
+prepare_customer_accounts() {
+    local original_identity
+    original_identity="$(account_file_identity "$accounts")"
+    accounts_temporary="$(mktemp "$local_dir/.accounts-upgrade.XXXXXX")"
+    cp -p -- "$accounts" "$accounts_temporary"
+
+    # 準備命令不新增顧客；只在完整寫入後才由主機原子取代正式帳號檔。
+    "${compose[@]}" run --rm -T --no-deps --user root \
+        -v "$PWD/$accounts_temporary:/setup/accounts.json" \
+        app php artisan store-ordering:seed-demo /setup/accounts.json --upgrade-accounts
+    if [[
+        -L "$accounts_temporary"
+        || "$(account_file_identity "$accounts_temporary")" != "$original_identity"
+        || "$original_identity" != *:rw-------
+    ]]; then
+        printf '準備帳號檔的擁有者或權限不符，已停止發布。\n' >&2
+        return 1
+    fi
+    # 保持已掛載的暫存路徑存在，避免 OrbStack 在同一輪重新解析剛換 inode 的正式路徑。
+    if ! cmp -s -- "$accounts_temporary" "$accounts"; then
+        accounts_publish="$accounts_temporary.publish"
+        ln -- "$accounts_temporary" "$accounts_publish"
+        mv -f -- "$accounts_publish" "$accounts"
+        accounts_publish=
+    fi
+}
+
 # 遷移及播種成功後才讓網站與排程器接觸本次資料。
 start_services() {
     # 核對並補齊本案資源，避免首次初始化中斷後留下半套環境。
@@ -266,10 +300,22 @@ start_services() {
     "${compose[@]}" run --rm -T --no-deps --pull never mock-payment \
         php artisan migrate --force --path=database/mock-payment-migrations
 
-    # macOS 的 0600 帳密檔只由單次初始化容器以唯讀方式載入。
+    # 負載保留原三帳號；一般模式先發布顧客憑證，再以單檔唯讀掛載正式播種。
+    local seed_command=(php artisan store-ordering:seed-demo /setup/accounts.json)
+    local seed_accounts="$accounts"
+    if [[ "$project" == store-ordering-load-* ]]; then
+        seed_command+=(--staff-only)
+    else
+        prepare_customer_accounts
+        seed_accounts="$accounts_temporary"
+    fi
     "${compose[@]}" run --rm -T --no-deps --user root \
-        -v "$PWD/$accounts:/setup/accounts.json:ro" \
-        app php artisan store-ordering:seed-demo /setup/accounts.json
+        -v "$PWD/$seed_accounts:/setup/accounts.json:ro" \
+        app "${seed_command[@]}"
+    if [ -n "${accounts_temporary:-}" ]; then
+        rm -f -- "$accounts_temporary"
+        accounts_temporary=
+    fi
 
     # 應用程式成功連線並播種後，才以原子連結記錄歸屬；已有標記不能改寫。
     "${compose[@]}" exec -T --user postgres db sh -eu -c '

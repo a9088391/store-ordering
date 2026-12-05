@@ -14,10 +14,22 @@ final class User extends Authenticatable
 
     protected $casts = ['id' => 'integer', 'store_id' => 'integer'];
 
-    // 總部可跨店，其餘帳號的查詢一律限於所屬門市。
+    // 總部可跨店；顧客沒有門市資料權限，不能藉固定出貨點取得店內資料。
     public function restrictStores(Builder $query, string $storeColumn): Builder
     {
-        return $this->role === 'headquarters' ? $query : $query->where($storeColumn, $this->store_id);
+        return match ($this->role) {
+            'headquarters' => $query,
+            'staff' => $query->where($storeColumn, $this->store_id),
+            default => $query->whereRaw('FALSE'),
+        };
+    }
+
+    // 顧客訂單按建立人隔離；店員及總部仍依原門市權限查閱。
+    public function restrictOrders(Builder $query): Builder
+    {
+        return $this->role === 'customer'
+            ? $query->where('created_by', $this->id)
+            : $this->restrictStores($query, 'store_id');
     }
 
     // 用同一筆查詢檢查門市存在且可見，讓呼叫端能統一回應跨店與不存在的情況。
