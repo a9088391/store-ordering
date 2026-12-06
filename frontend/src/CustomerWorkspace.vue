@@ -55,6 +55,7 @@ function requestLogout(): void {
         <p v-if="invalidReturn" role="alert">找不到這筆訂單。</p>
         <p v-if="feedback" class="notice" role="status">{{ feedback }}</p>
         <OrderWorkspace
+          role="customer"
           v-model:page="page"
           :actor-id="props.actorId"
           :draft-scope="props.draftScope"

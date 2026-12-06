@@ -2,25 +2,28 @@
 import { computed } from 'vue'
 import type { OrderDetail, Store } from './api'
 import {
-  anomalyLabels, dateFormat, numberFormat, paymentStatusLabels, pendingReasonLabels, statusLabels, stockMovementLabels,
+  anomalyLabels, dateFormat, numberFormat, paymentStatusLabels, pendingReasonLabels, shipmentStatusLabels, statusLabels, stockMovementLabels,
 } from './orderPresentation'
-import type { PaymentAction } from './useOrderDetail'
+import type { PaymentAction, ShipmentAction } from './useOrderDetail'
 
 const props = defineProps<{
   orderId: number
   store?: Store
   customer: boolean
+  headquarters: boolean
   detail: OrderDetail | null
   error: string
   busy: boolean
   cancelling: boolean
   paymentAction: PaymentAction | null
+  shipmentAction: ShipmentAction | null
   checkoutRetryAvailable: boolean
   createFeedback: string
   cancelFeedback: string
   paymentFeedback: string
+  shipmentFeedback: string
 }>()
-const emit = defineEmits<{ back: []; retry: []; cancel: []; payment: [action: PaymentAction] }>()
+const emit = defineEmits<{ back: []; retry: []; cancel: []; payment: [action: PaymentAction]; shipment: [action: ShipmentAction] }>()
 
 // 一次對照訂購明細的品項名稱，異動紀錄仍以原本的品項識別為準。
 const productNames = computed(() => {
@@ -70,6 +73,8 @@ const productNames = computed(() => {
     <p v-if="createFeedback" class="notice" role="status">{{ createFeedback }}</p>
     <p v-if="cancelFeedback" class="notice" role="status">{{ cancelFeedback }}</p>
     <p v-if="paymentFeedback" class="notice" role="status">{{ paymentFeedback }}</p>
+    <p v-if="shipmentFeedback" class="notice" role="status">{{ shipmentFeedback }}</p>
+    <p v-if="shipmentAction" role="status">{{ shipmentAction === 'ship' ? '正在確認模擬出貨…' : '正在確認送達…' }}</p>
     <p v-if="cancelling" role="status">正在確認取消…</p>
     <p v-if="paymentAction" role="status">
       {{ paymentAction === 'start' ? '正在發起付款…' : '正在查詢付款結果…' }}
@@ -113,8 +118,29 @@ const productNames = computed(() => {
           <p v-if="detail.status === 'awaiting_payment'" class="notice">訂單已成立並保留庫存，目前尚待付款。取消或到期後會釋放保留庫存。</p>
           <p v-if="detail.status === 'processing'" class="notice">付款待確認，庫存持續保留。關閉測試付款頁或返回店舖不代表付款成功；已送出或登錄不明時，請手動查詢原付款結果。</p>
           <p v-if="detail.status === 'processing' && checkoutRetryAvailable" class="notice">這次尚未送出測試付款表單，可手動重試同一表單。若綠界顯示交易編號重複，請返回原訂單查詢，不會因此釋放庫存。</p>
-          <h2>模擬物流</h2>
-          <p>{{ detail.shipment?.status === 'pending' ? '待出貨（模擬物流）' : '尚未建立出貨紀錄' }}。本階段尚未提供出貨及送達操作。</p>
+        </section>
+        <section v-if="detail.recipient" aria-labelledby="shipment-heading">
+          <h2 id="shipment-heading">模擬物流</h2>
+          <template v-if="detail.shipment">
+            <p>配送狀態：<strong>{{ shipmentStatusLabels[detail.shipment.status] }}</strong>（模擬物流）</p>
+            <ol class="timeline" role="list" aria-label="配送歷程">
+              <li v-for="event in detail.shipment.history" :key="event.status">
+                <strong>{{ shipmentStatusLabels[event.status] }}</strong>
+                <time :datetime="event.occurredAt">{{ dateFormat.format(new Date(event.occurredAt)) }}</time>
+              </li>
+            </ol>
+            <div v-if="headquarters && detail.status === 'paid' && detail.shipment.status !== 'delivered'" class="actions">
+              <button
+                v-if="detail.shipment.status === 'pending'" type="button" :disabled="busy"
+                @click="emit('shipment', 'ship')"
+              >{{ shipmentAction === 'ship' ? '模擬出貨確認中…' : '模擬出貨' }}</button>
+              <button
+                v-else-if="detail.shipment.status === 'shipped'" type="button" :disabled="busy"
+                @click="emit('shipment', 'deliver')"
+              >{{ shipmentAction === 'deliver' ? '送達確認中…' : '標記已送達' }}</button>
+            </div>
+          </template>
+          <p v-else>尚未建立出貨紀錄。付款成功後才會建立待出貨進度。</p>
         </section>
         <section aria-labelledby="payment-information-heading">
           <h2 id="payment-information-heading">付款資訊</h2>

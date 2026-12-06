@@ -4,8 +4,11 @@ import { readFile } from 'node:fs/promises'
 import { chromium } from 'playwright-core'
 import { verifyCustomerOrders } from './customer.mjs'
 
-const origin = 'http://127.0.0.1:8011'
-const testCookie = 'store_ordering_test_session'
+// 僅允許既有隔離 test 或獨立 load 模式，禁止任意 URL 或展示資料作為測試目標。
+const mode = process.env.STORE_ORDERING_BROWSER_MODE ?? 'test'
+assert.match(mode, /^(?:test|load-[0-9a-f]{12})$/, '瀏覽器測試僅接受 test 或 load-<12hex>')
+const origin = `http://127.0.0.1:${mode === 'test' ? 8011 : 8012}`
+const testCookie = `store_ordering_${mode.replaceAll('-', '_')}_session`
 const chrome = process.env.CHROME_PATH
   ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
@@ -254,7 +257,7 @@ try {
   page.on('pageerror', (error) => pageErrors.push(error.message))
 
   // 固定讀取本機測試站；收到正確的測試 cookie 前不讀取或提交任何帳密。
-  phase = '確認 8011 測試站與隔離 cookie'
+  phase = `確認 ${mode} 測試站與隔離 cookie`
   const response = await context.request.get('/api/session', {
     headers: { Accept: 'application/json' },
     maxRedirects: 0,
@@ -267,7 +270,7 @@ try {
   phase = '取得本機測試帳密'
   let accounts
   try {
-    accounts = JSON.parse(await readFile(new URL('../../.local/test/accounts.json', import.meta.url), 'utf8'))
+    accounts = JSON.parse(await readFile(new URL(`../../.local/${mode}/accounts.json`, import.meta.url), 'utf8'))
   } catch {
     // JSON 解析錯誤可能包含原始本文，只保留安全診斷。
     throw new Error('缺少測試帳密檔，或檔案不是有效的 JSON。')
@@ -1090,7 +1093,7 @@ try {
 
   // 確認主要流程沒有未捕捉的頁面例外。
   phase = '兩位顧客下單、本人查單與未知結果復原'
-  await verifyCustomerOrders({ context, page, origin, accounts, submitLogin, expectLogout, expectOrderLayout })
+  await verifyCustomerOrders({ context, page, origin, testCookie, accounts, submitLogin, expectLogout, expectOrderLayout })
 
   phase = '確認頁面執行狀態'
   assert.deepEqual(pageErrors, [])

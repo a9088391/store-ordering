@@ -151,6 +151,39 @@ final class OrderReservation
         });
     }
 
+    // 沿用付款的門市與訂單鎖序，配送只能推進既有已付款出貨且不異動庫存。
+    public function advanceShipment(User $actor, int $orderId, bool $deliver): OrderDetailData|OrderConflict
+    {
+        abort_unless($actor->role === 'headquarters', 403);
+        $storeId = $this->authorizedStoreId($actor, $orderId);
+
+        // 詳情共享鎖與所有配送寫入都經訂單鎖協調，避免並發遺失或混讀節點。
+        return DB::transaction(function () use ($storeId, $orderId, $deliver): OrderDetailData|OrderConflict {
+            $this->lockStore($storeId);
+            $order = $this->lockOrder($orderId);
+            $shipment = DB::table('shipments')->where('order_id', $orderId)->first();
+            if ($order->status !== 'paid' || $shipment === null) {
+                return OrderConflict::State;
+            }
+
+            // 不可略過出貨；舊出貨重送或終局重送只讀回目前進度，不重寫時間。
+            if ($deliver && $shipment->status === 'pending') {
+                return OrderConflict::State;
+            }
+            if (
+                (!$deliver && $shipment->status === 'pending')
+                || ($deliver && $shipment->status === 'shipped')
+            ) {
+                DB::table('shipments')->where('order_id', $orderId)->update([
+                    'status' => $deliver ? 'delivered' : 'shipped',
+                    $deliver ? 'delivered_at' : 'shipped_at' => $this->sqlTime($this->databaseNow()),
+                ]);
+            }
+
+            return $this->detail($order);
+        });
+    }
+
     // 在門市及訂單鎖下取消，逾期先提交整筆釋放再回報衝突。
     public function cancel(User $actor, int $orderId): OrderDetailData|OrderConflict
     {
@@ -720,7 +753,7 @@ final class OrderReservation
             $ledger,
             $payment,
             $anomalies,
-            DB::table('shipments')->where('order_id', $row->id)->value('status'),
+            DB::table('shipments')->where('order_id', $row->id)->first(),
         );
     }
 
@@ -835,7 +868,7 @@ final class OrderReservation
         }
     }
 
-    // 以取得必要鎖定後的資料庫牆鐘判斷到期，包含恰好到期的訂單。
+    // 取得必要鎖定後才讀取資料庫牆鐘，供狀態轉移記時及包含恰好到期的期限判斷。
     private function databaseNow(): CarbonImmutable
     {
         return CarbonImmutable::parse((string) DB::scalar('SELECT clock_timestamp()'))->utc();

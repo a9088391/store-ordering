@@ -18,7 +18,7 @@ final readonly class OrderDetailData implements JsonSerializable
         private ?OrderPaymentData $payment,
         private array $anomalies,
         private ?array $recipient,
-        private ?string $shipmentStatus,
+        private ?ShipmentData $shipment,
     ) {
     }
 
@@ -30,7 +30,7 @@ final readonly class OrderDetailData implements JsonSerializable
         Collection $ledger,
         ?OrderPaymentData $payment,
         array $anomalies,
-        ?string $shipmentStatus,
+        ?object $shipment,
     ): self {
         return new self(
             OrderData::fromRow($order),
@@ -59,7 +59,7 @@ final readonly class OrderDetailData implements JsonSerializable
             $order->recipient_name === null ? null : [
                 'name' => $order->recipient_name, 'address' => $order->recipient_address,
             ],
-            $shipmentStatus,
+            $shipment === null ? null : ShipmentData::fromRow($shipment),
         );
     }
 
@@ -69,7 +69,7 @@ final readonly class OrderDetailData implements JsonSerializable
         return get_object_vars($this->summary)
             + ($this->recipient === null ? [] : [
                 'recipient' => $this->recipient,
-                'shipment' => $this->shipmentStatus === null ? null : ['status' => $this->shipmentStatus],
+                'shipment' => $this->shipment,
             ]) + [
             'items' => $this->items,
             'history' => $this->history,

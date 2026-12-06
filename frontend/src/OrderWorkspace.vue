@@ -9,7 +9,7 @@ import { useOrderDraft } from './useOrderDraft'
 import { useOrderList } from './useOrderList'
 import type { OrderScope, WorkspacePage } from './workspace'
 
-const props = defineProps<{ store?: Store; actorId: number; draftScope?: string; csrfToken: string; initialOrderId?: number }>()
+const props = defineProps<{ store?: Store; role: 'headquarters' | 'staff' | 'customer'; actorId: number; draftScope?: string; csrfToken: string; initialOrderId?: number }>()
 const page = defineModel<WorkspacePage>('page', { required: true })
 const emit = defineEmits<{ sessionExpired: []; stockChanged: []; busy: [active: boolean] }>()
 
@@ -19,20 +19,21 @@ const createdFeedback = ref('')
 const { filters, filterError, page: listPage, lastPage, list, listError, applyFilters, refreshList } =
   useOrderList(props.store?.id ?? null, sessionExpired, props.actorId)
 const scope: OrderScope = {
+  role: props.role,
   actorId: props.actorId,
   draftScope: props.draftScope,
   storeId: props.store?.id ?? null,
   signal: lifetime.signal,
   // 送出當下才取目前 token；重讀會話後不重用舊 token。
   csrfToken: () => props.csrfToken,
-  // 即時共用建單、取消與付款的互斥狀態。
+  // 即時共用建單、取消、付款與配送的互斥狀態。
   writeBusy: () => writeBusy.value,
   sessionExpired,
   stockChanged,
 }
 const {
-  selectedOrder, detail, detailError, cancelling, paymentAction, cancelFeedback, paymentFeedback, checkoutRetryAvailable,
-  viewOrder, leaveDetail, acceptCreated, readDetail, requestCancel, requestPayment,
+  selectedOrder, detail, detailError, cancelling, paymentAction, shipmentAction, cancelFeedback, paymentFeedback, shipmentFeedback, checkoutRetryAvailable,
+  viewOrder, leaveDetail, acceptCreated, readDetail, requestCancel, requestPayment, requestShipment,
 } = useOrderDetail(scope, focusDetail, submitCheckout)
 const catalogActive = computed(() => page.value === 'create')
 const {
@@ -40,7 +41,13 @@ const {
   selectableProducts, productId, lines, recipient, pendingOrder, storageBlocked, creating, draftFeedback,
   restorePending, addLine, submitOrder, updateQuantity, removeLine, changeCatalogPage,
 } = useOrderDraft(scope, catalogActive, acceptCreated, showCreatedOrder)
-const writeBusy = computed(() => creating.value || cancelling.value || paymentAction.value !== null)
+// 所有寫入及必要回讀共用一把畫面互斥鎖，避免跨操作或換帳號交錯。
+const writeBusy = computed(() => (
+  creating.value
+  || cancelling.value
+  || paymentAction.value !== null
+  || shipmentAction.value !== null
+))
 
 // 回站參數只觸發本人詳情 GET，不查金流、不推定付款結果。
 onMounted(() => {
@@ -200,17 +207,21 @@ onBeforeUnmount(() => lifetime.abort())
     :store="store"
     :customer="!store"
     :detail="detail"
+    :headquarters="role === 'headquarters'"
     :error="detailError"
     :busy="writeBusy"
     :cancelling="cancelling"
     :payment-action="paymentAction"
+    :shipment-action="shipmentAction"
     :checkout-retry-available="checkoutRetryAvailable"
     :create-feedback="createdFeedback"
     :cancel-feedback="cancelFeedback"
     :payment-feedback="paymentFeedback"
+    :shipment-feedback="shipmentFeedback"
     @back="returnToList"
     @retry="retryDetail"
     @cancel="requestCancel"
     @payment="requestPayment"
+    @shipment="requestShipment"
   />
 </template>

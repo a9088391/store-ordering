@@ -22,9 +22,109 @@
 另行取得授權後，實際 Stage 驗收路線如下：
 
 1. 使用合成收件資料建單，記下原單號、金額及保留量，確認「綠界 ECPay 測試金流 · 模擬物流」。按「前往綠界測試付款」，使用[官方測試卡及測試特店資料](https://developers.ecpay.com.tw/2856/)，不保存卡資料或密鑰。
-2. 完成測試卡交易後回到原單，確認回站只讀本人詳情，不自動查單；手動查詢後比對原 `MerchantTradeNo`、付款結果、一次庫存扣除及唯一待出貨。總部可查同單，但不能代顧客付款。配送操作尚未提供。
-3. 分別保留真實 Stage 結帳、HTTPS 通知及伺服器查單的去敏證據。`SimulatePaid=1` 僅證明通知連通；缺少真實測試卡交易或可信查單，不得記為付款成功。
-4. 關閉付款頁、查單逾時、綠界無法使用或查無交易時，確認仍在處理中、庫存保持保留，只手動查詢原交易。不能假設已登錄交易可重新開啟：若綠界回報同編號重複，返回原單查詢，不再送表單、不換交易或另建單。只有當頁明確結帳但尚未原生提交的失敗可手動重試原表單。未知結果不取消、不釋放庫存；可信失敗才釋放，不建立出貨。通知重送、錯簽、錯金額及通知／查單併發的本機 PostgreSQL 證據與外部證據分開保存。
+2. 完成測試卡交易後回到原單，確認回站只讀本人詳情，不自動查單；手動查詢後比對原 `MerchantTradeNo`、付款結果、一次庫存扣除及唯一待出貨。總部可查同單，但不能代顧客付款。
+3. 總部以已登入的 HQ 帳號，從同一張已付款訂單詳情依序按「模擬出貨」及「標記已送達」。登出後以原顧客帳號從「我的訂單」查回同一單號，核對收件資料、狀態與歷程；確認付款後只扣一次訂購量，出貨與送達不再異動庫存。
+4. 分別保留真實 Stage 結帳、HTTPS 通知及伺服器查單的去敏證據。`SimulatePaid=1` 僅證明通知連通；缺少真實測試卡交易或可信查單，不得記為付款成功。
+5. 關閉付款頁、查單逾時、綠界無法使用或查無交易時，確認仍在處理中、庫存保持保留，只手動查詢原交易。不能假設已登錄交易可重新開啟：若綠界回報同編號重複，返回原單查詢，不再送表單、不換交易或另建單。只有當頁明確結帳但尚未原生提交的失敗可手動重試原表單。未知結果不取消、不釋放庫存；可信失敗才釋放，不建立出貨。通知重送、錯簽、錯金額及通知／查單併發的本機 PostgreSQL 證據與外部證據分開保存。
+
+## 模擬物流驗證
+
+結帳及展示標示：**綠界 ECPay 測試金流 · 模擬物流**。Stage 付款沿用上一節，只有已獲授權時才執行；本機受控 fixture 不會提交另一筆 Stage 交易，也不能代替真實 Stage 付款證據。
+
+### 本機 HTTP 與重啟
+
+需要 Docker、Docker Compose、Python 3.9 以上及已啟動的 `./bin/local test up`（8011）。工具使用 Python 標準庫建立專用 `shipment_http_<12hex>` PostgreSQL schema 和 loopback `127.0.0.1:8013` fixture，並以同一訂單應用映像執行真實登入、HTTP、CSRF、API 與資料庫操作。fixture 只替換外部付款查單回應並攔截 Stage 頁面，不連接 ECPay；因此它不能作為新的 Stage 刷卡證據。setup 輸出的 state、帳號及環境檔位於私有臨時目錄，權限為 `0600`（目錄為私有），勿貼出、複製至公開位置或提交。
+
+```sh
+./bin/local test up
+python3 bin/shipment-fixture.py setup
+```
+
+從 setup 輸出複製 `STATE=...` 的完整路徑設定為 shell 變數；依輸出位置替換範例中的 placeholder：
+
+```sh
+shipment_state="<setup 輸出的 STATE 完整路徑>"
+python3 bin/shipment-fixture.py verify "$shipment_state"
+python3 bin/shipment-fixture.py restart-check "$shipment_state"
+```
+
+需要瀏覽器端驗證時，主機需有 Node.js 22.12 以上、既有 Playwright Core 套件及 Google Chrome。留在執行 setup 並設定 `shipment_state` 的同一個終端和專案根目錄執行：
+
+```sh
+(cd frontend && npm ci && npm run build && node tests/shipment-api.mjs && SHIPMENT_FIXTURE_STATE="$shipment_state" node tests/shipment.mjs)
+```
+
+只在 verify、restart-check 及所需瀏覽器案例均成功，且已確認其狀態與證據後清理：
+
+```sh
+python3 bin/shipment-fixture.py cleanup "$shipment_state"
+```
+
+若任何一步失敗，停止後續相依操作，先檢查輸出、私有 state 及容器／schema 狀態並保存證據；未確認失敗現場前不要 cleanup。成功 cleanup 只移除本工具建立的 schema、fixture 容器及私有暫存，不重設或刪除 8011 測試資料。工具的標準庫用法最低為 Python 3.9；本機本次實測版本為 Python 3.13.3。
+
+### 完整瀏覽器回歸與既有資料
+
+`npm run test:browser` 的預設模式是初始資料的 `test`，固定連到 8011。測試也接受封閉模式 `load-<12 位小寫十六進位>`，固定連到 8012；模式會同時隔離 session cookie 與 `.local/<mode>/accounts.json`。任意模式或 URL 不受支援。
+
+若需保留 8011 中既有 Stage／測試資料，先完成並清理上述 8013 fixture，再停止 8011 服務但保留 volume，為回歸建立獨立 load 模式；不要重設資料或執行負載 benchmark：
+
+```sh
+./bin/local test down
+load_mode="load-$(openssl rand -hex 6)"
+./bin/local "$load_mode" up
+```
+
+新的 load 模式初始只建立總部與兩店店員帳號。完整門市／顧客瀏覽器套件需要兩個顧客帳號；在新 load 模式第一次執行前，依序升級私有帳號檔並正式播種。這只適用於此新建模式，不重設資料、不更動 `bin/local` 的三帳號 load 語意，也不執行負載 benchmark。準備階段只寫入主機建立的 staging 副本，核對檔案身分及權限後原子發布，再以同一份容器私有副本正常播種；任何命令失敗都停止後續步驟並保留現場。
+
+```sh
+set -eu
+umask 077
+shipment_regression_app="store-ordering-${load_mode}-app-1"
+shipment_accounts_stage=".local/${load_mode}/.browser-accounts-prepared.json"
+test ! -e "$shipment_accounts_stage"
+docker exec -i --user root "$shipment_regression_app" sh -eu -c 'umask 077; cat > /tmp/browser-accounts-prepared.json' < ".local/${load_mode}/accounts.json"
+docker exec --user root "$shipment_regression_app" php artisan store-ordering:seed-demo /tmp/browser-accounts-prepared.json --upgrade-accounts
+docker cp "$shipment_regression_app:/tmp/browser-accounts-prepared.json" "$shipment_accounts_stage"
+LOAD_MODE="$load_mode" python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+mode = os.environ['LOAD_MODE']
+accounts = Path('.local') / mode / 'accounts.json'
+staged = Path('.local') / mode / '.browser-accounts-prepared.json'
+before_stat = accounts.lstat()
+staged_stat = staged.lstat()
+assert accounts.is_file() and not accounts.is_symlink()
+assert staged.is_file() and not staged.is_symlink()
+assert before_stat.st_mode & 0o777 == 0o600
+assert staged_stat.st_mode & 0o777 == 0o600
+assert (before_stat.st_uid, before_stat.st_gid) == (staged_stat.st_uid, staged_stat.st_gid)
+before = json.loads(accounts.read_text())
+after = json.loads(staged.read_text())
+customers = {'customer1@example.test', 'customer2@example.test'}
+assert set(before) == {'hq@example.test', 'taipei@example.test', 'taichung@example.test'}
+assert set(after) == set(before) | customers
+assert all(after[key] == value for key, value in before.items())
+os.replace(staged, accounts)
+print('Private customer account file published atomically.')
+PY
+docker exec --user root "$shipment_regression_app" php artisan store-ordering:seed-demo /tmp/browser-accounts-prepared.json
+docker exec --user root "$shipment_regression_app" rm /tmp/browser-accounts-prepared.json
+(cd frontend && STORE_ORDERING_BROWSER_MODE="$load_mode" npm run test:browser)
+```
+
+只有瀏覽器回歸成功且證據已保存後，停止這個獨立模式；`down` 保留其資料卷。失敗時先保存證據並停止相依操作。
+
+```sh
+./bin/local "$load_mode" down
+```
+
+### 顧客與總部操作路線
+
+在測試站建立合成顧客訂單，取得 Stage 付款並回到原單查詢的流程及授權前提見[綠界 Stage 付款驗證](#綠界-stage-付款驗證)。對同一筆已付款訂單，以 `hq@example.test` 登入，從訂單詳情依序執行「模擬出貨」及「標記已送達」；以原顧客帳號重新登入，查回同一單號，核對收件資料、目前狀態和配送歷程。比較付款前後庫存，付款成功扣除訂購量一次，兩個配送節點都不再扣庫存。完成後以其他顧客帳號確認無法讀取該筆訂單；店員可沿既有同店規則讀取訂單，但沒有配送操作。
+
+非已付款訂單、缺少原待出貨紀錄及不合法的跨階段操作不得推進配送。重送或同時操作仍只更新原配送紀錄、不重扣庫存；正常重啟後用同一訂單回查配送進度與歷程。詳細案例涵蓋角色隔離與競爭，見 fixture 操作及自動化測試。
 
 ## 展示路線
 

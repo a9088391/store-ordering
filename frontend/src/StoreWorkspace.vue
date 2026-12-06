@@ -152,6 +152,7 @@ function requestLogout(): void {
           :key="store.id"
           v-model:page="activePage"
           :store="store"
+          :role="role"
           :actor-id="actorId"
           :csrf-token="csrfToken"
           @stock-changed="stockRevision++"

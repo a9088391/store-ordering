@@ -39,6 +39,10 @@ Route::prefix('api')
             Route::post('/orders/{order}/ecpay/checkout', [EcpayController::class, 'checkout'])->whereNumber('order');
             Route::post('/orders/{order}/ecpay/query', [EcpayController::class, 'query'])->whereNumber('order');
 
+            // 模擬配送沿用 session 與 CSRF，應用邊界逐次檢查總部角色及已付款條件。
+            Route::post('/orders/{order}/shipment/ship', [OrderController::class, 'ship'])->whereNumber('order');
+            Route::post('/orders/{order}/shipment/deliver', [OrderController::class, 'deliver'])->whereNumber('order');
+
             // 面板使用同來源登入與 CSRF，控制器在對內外呼前另檢查總部角色。
             Route::get('/mock-payments', [HeadquartersPaymentController::class, 'index']);
             Route::post('/mock-payments/{paymentId}/decision', [HeadquartersPaymentController::class, 'decide'])

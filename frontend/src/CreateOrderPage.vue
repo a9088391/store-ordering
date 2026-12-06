@@ -67,6 +67,7 @@ function updateQuantity(productId: number, event: Event): void {
   <section class="order-panel" aria-labelledby="create-order-heading">
     <button class="back row-link" type="button" :disabled="busy" @click="emit('back')">← 返回訂單清單</button>
     <header class="heading"><h1 id="create-order-heading" tabindex="-1">建立訂單</h1></header>
+    <p v-if="customer" class="notice">綠界 ECPay 測試金流 · 模擬物流</p>
     <p v-if="feedback" class="notice" role="status">{{ feedback }}</p>
     <div v-if="storageBlocked" class="retry">
       <p role="alert">無法讀取待確認訂單，目前無法建立新訂單。</p>

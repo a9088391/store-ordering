@@ -1,4 +1,4 @@
-import type { OrderStatus, PaymentAnomaly, PendingPaymentReason } from './api'
+import type { OrderStatus, PaymentAnomaly, PendingPaymentReason, ShipmentStatus } from './api'
 
 export const statusLabels: Record<OrderStatus, string> = {
   awaiting_payment: '待付款',
@@ -9,6 +9,7 @@ export const statusLabels: Record<OrderStatus, string> = {
   expired: '已到期',
 }
 export const paymentStatusLabels = { pending: '待確認', paid: '已付款', failed: '付款失敗' }
+export const shipmentStatusLabels: Record<ShipmentStatus, string> = { pending: '待出貨', shipped: '已出貨', delivered: '已送達' }
 export const pendingReasonLabels: Record<Exclude<PendingPaymentReason, null>, string> = {
   creation_unconfirmed: '付款建立尚未確認',
   awaiting_result: '等待付款結果',

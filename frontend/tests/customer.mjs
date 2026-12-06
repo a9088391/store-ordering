@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { verifyEcpayCheckout } from './ecpay.mjs'
 
 // 以既有真實 Chrome 入口驗證兩位顧客；付款僅走受控 fixture，合成原單以取消清理。
-export async function verifyCustomerOrders({ context, page, origin, accounts, submitLogin, expectLogout, expectOrderLayout }) {
+export async function verifyCustomerOrders({ context, page, origin, testCookie, accounts, submitLogin, expectLogout, expectOrderLayout }) {
   const first = 'customer1@example.test'
   const second = 'customer2@example.test'
   const recipient = { name: '合成顧客' + '𠮷'.repeat(96), address: '合成地址' + '測'.repeat(496) }
@@ -44,7 +44,7 @@ export async function verifyCustomerOrders({ context, page, origin, accounts, su
     // 先確認隔離 cookie，才從主測試已讀取的私密檔取顧客密碼。
     const initial = await buyer.request.get('/api/session')
     assert.equal(initial.status(), 200)
-    assert.equal((await buyer.cookies(origin)).some((cookie) => cookie.name === 'store_ordering_test_session'), true)
+    assert.equal((await buyer.cookies(origin)).some((cookie) => cookie.name === testCookie), true)
     for (const email of [first, second]) assert.equal(typeof accounts[email], 'string')
     await customerPage.goto('/')
     await loginCustomer(first)

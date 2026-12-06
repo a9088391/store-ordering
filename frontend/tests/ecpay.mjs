@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 
 const stage = 'https://payment-stage.ecpay.com.tw/Cashier/AioCheckOut/V5'
 
-// 真實登入及建單走 8011；供應商與 ECPay 結果僅以限縮 route fixture 驗證前端，不連外。
+// 真實登入及建單走呼叫端已核對的 origin；供應商與 ECPay 結果僅以限縮 route fixture 驗證前端，不連外。
 export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId, expectOrderLayout }) {
   const sessionResponse = await buyer.request.get('/api/session')
   const session = await sessionResponse.json()
@@ -67,7 +67,8 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
   // 同一商店交易只追加一次終局與對應異動，供畫面驗證可信結果的顯示。
   function terminal(status) {
     return {
-      ...order, status, shipment: status === 'paid' ? { status: 'pending' } : null,
+      ...order, status, shipment: status === 'paid'
+        ? { status: 'pending', history: [{ status: 'pending', occurredAt: order.createdAt }] } : null,
       payment: { ...order.payment, status, pendingReason: null },
       history: [...order.history, { status, occurredAt: order.createdAt }],
       stockLedger: [...order.stockLedger, ...order.items.flatMap((item) => (
@@ -285,7 +286,7 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
     assert.deepEqual(errors, [])
     assert.deepEqual(externalRequests, [])
     assert.deepEqual(unexpectedOrderWrites, [])
-    console.log('PASS：ECPay 真實8011停用503與本人回站；首次及未提交表單重試／Stage重複拒絕回站只查原單／離頁換單及query失敗與419不重開／錯交易與缺出貨拒絕／終局與五寬。無連外、另建單或自動取消。')
+    console.log(`PASS：ECPay 真實來源 ${origin} 停用503與本人回站；首次及未提交表單重試／Stage重複拒絕回站只查原單／離頁換單及query失敗與419不重開／錯交易與缺出貨拒絕／終局與五寬。無連外、另建單或自動取消。`)
   } finally {
     // fixture 的遠端與詳情 routes 不影響真實清理 API，且不清除任何既有資料。
     for (const id of createdIds) {

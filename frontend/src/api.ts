@@ -146,9 +146,15 @@ export interface PaymentDispatch {
   mode: PaymentDispatchMode
 }
 
+export type ShipmentStatus = 'pending' | 'shipped' | 'delivered'
+export interface Shipment {
+  status: ShipmentStatus
+  history: { status: ShipmentStatus; occurredAt: string }[]
+}
+
 export interface OrderDetail extends OrderSummary {
   recipient?: Recipient
-  shipment?: { status: 'pending' } | null
+  shipment?: Shipment | null
   items: (OrderItemInput & { name: string; unitPrice: number; subtotal: number })[]
   history: { status: OrderStatus; occurredAt: string }[]
   stockLedger: (OrderItemInput & { type: 'reserved' | 'released' | 'deducted'; occurredAt: string })[]
@@ -445,14 +451,40 @@ function hasValidAnomalies(anomalies: unknown): anomalies is PaymentAnomaly[] {
   ))
 }
 
+// 配送歷程只能是固定節點的前綴；微秒 UTC 字串補齊後比較，避免毫秒截斷漏掉倒序。
+function hasCoherentShipment(order: OrderDetail): boolean {
+  if (!order.recipient) return order.shipment === undefined
+  if (order.status !== 'paid') return order.shipment === null
+  const shipment = order.shipment
+  const statuses: ShipmentStatus[] = ['pending', 'shipped', 'delivered']
+  if (
+    !shipment
+    || !statuses.includes(shipment.status)
+    || !Array.isArray(shipment.history)
+    || shipment.history.length !== statuses.indexOf(shipment.status) + 1
+  ) return false
+
+  // 不接受重複、跳步、非 UTC 或比前一個節點更早的時間。
+  let previous = ''
+  return shipment.history.every((event, index) => {
+    if (
+      event?.status !== statuses[index]
+      || !isUtcTimestamp(event.occurredAt)
+      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/.test(event.occurredAt)
+    ) return false
+    const current = event.occurredAt.replace(/(?:\.(\d+))?Z$/, (_match, fraction: string | undefined) => `.${(fraction ?? '').padEnd(6, '0')}Z`)
+    if (current < previous) return false
+    previous = current
+    return true
+  })
+}
+
 // 一併檢查明細及歷程結構，避免把不完整的成功回應當成已確認的寫入。
 function isOrderDetail(order: OrderDetail | null | undefined, storeId: number | null, actorId?: number): order is OrderDetail {
   return (
     isOrderSummary(order, storeId, actorId)
     && (order.recipient === undefined ? storeId !== null : isRecipient(order.recipient))
-    && (order.recipient === undefined
-      ? order.shipment === undefined
-      : order.status === 'paid' ? order.shipment?.status === 'pending' : order.shipment === null)
+    && hasCoherentShipment(order)
     && Array.isArray(order.items)
     && order.items.length > 0
     && order.items.length <= 100
@@ -579,6 +611,31 @@ export async function cancelOrder(
     || result.data.id !== id
     || result.data.status !== 'cancelled'
   ) throw new Error('取消回應與所選訂單不符。')
+  return result.data
+}
+
+// 配送寫入只接受原單的完整 paid 詳情；過時 ship 可以安全收到已送達的現況。
+export async function updateShipment(
+  id: number,
+  storeId: number,
+  action: 'ship' | 'deliver',
+  csrfToken: string,
+  signal: AbortSignal,
+): Promise<OrderDetail> {
+  const result = await request<{ data: OrderDetail } | null>(`/orders/${id}/shipment/${action}`, {
+    method: 'POST',
+    headers: { 'X-CSRF-TOKEN': csrfToken },
+    signal,
+  }, [200])
+  if (
+    !isOrderDetail(result?.data, storeId)
+    || result.data.id !== id
+    || result.data.status !== 'paid'
+    || !result.data.recipient
+    || (action === 'ship'
+      ? !['shipped', 'delivered'].includes(result.data.shipment?.status ?? '')
+      : result.data.shipment?.status !== 'delivered')
+  ) throw new Error('配送回應與所選訂單不符。')
   return result.data
 }
 

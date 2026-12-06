@@ -1,13 +1,14 @@
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { ApiError, cancelOrder, getOrder, queryPayment, requestEcpay, startPayment, type EcpayCheckout, type OrderDetail } from './api'
-import { statusLabels } from './orderPresentation'
+import { ApiError, cancelOrder, getOrder, queryPayment, requestEcpay, startPayment, updateShipment, type EcpayCheckout, type OrderDetail } from './api'
+import { shipmentStatusLabels, statusLabels } from './orderPresentation'
 import { needsSession, type OrderScope } from './workspace'
 
 type CancelResult = 'cancelled' | 'conflict' | 'unknown' | 'not-found'
 export type PaymentAction = 'start' | 'query'
+export type ShipmentAction = 'ship' | 'deliver'
 type PaymentResult = 'confirmed' | 'conflict' | 'unknown' | 'not-found' | 'unavailable'
 
-// 訂單詳情負責回讀、取消及付款；付款識別保留到實際換單或離開門市。
+// 訂單詳情負責回讀、取消、付款及配送；付款識別保留到實際換單或離開門市。
 export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => Promise<void>, submitCheckout: (checkout: EcpayCheckout) => void) {
   const selectedOrder = ref<number | null>(null)
   const detail = shallowRef<OrderDetail | null>(null)
@@ -16,12 +17,23 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
   const cancelResult = ref<CancelResult | null>(null)
   const paymentAction = ref<PaymentAction | null>(null)
   const paymentResult = ref<PaymentResult | null>(null)
+  const shipmentAction = ref<ShipmentAction | null>(null)
+  const shipmentResult = ref<'confirmed' | 'conflict' | 'unknown' | null>(null)
   // 僅本次詳情中尚未嘗試原生提交的 checkout，才能提供原表單的手動重試。
   const checkoutRetryAvailable = ref(false)
   let detailRead: AbortController | undefined
   // 付款識別屬於目前帳號、門市及選取的訂單，詳情讀取失敗時仍保留。
   let selectedPaymentId: string | undefined
   let selectedMerchantTradeNo: string | undefined
+
+  // 未知配送結果只由原單讀回確認，不把網路失敗推定為未出貨。
+  const shipmentFeedback = computed(() => {
+    if (!shipmentResult.value) return ''
+    const status = detail.value?.shipment?.status
+    if (!status) return '配送操作結果尚未確認。請重新讀取原訂單詳情，再依目前狀態操作。'
+    if (shipmentResult.value === 'conflict') return `配送狀態發生衝突，已重新讀取原訂單：${shipmentStatusLabels[status]}。`
+    return `${shipmentResult.value === 'confirmed' ? '已確認' : '已回讀原訂單，目前'}配送狀態：${shipmentStatusLabels[status]}。`
+  })
 
   // 讀取及付款操作共同核對原識別，避免同一訂單被換成另一筆交易。
   function acceptPaymentIdentity(order: OrderDetail): void {
@@ -126,6 +138,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
     if (!sameOrder) {
       cancelResult.value = null
       paymentResult.value = null
+      shipmentResult.value = null
     }
     void readDetail(id, sameOrder)
   }
@@ -156,6 +169,53 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
     detailError.value = ''
     cancelResult.value = null
     paymentResult.value = null
+    shipmentResult.value = null
+  }
+
+  // 總部明確點擊才送出一次配送操作；未知或衝突先回讀原單，禁止自動重送。
+  async function requestShipment(action: ShipmentAction): Promise<void> {
+    const order = detail.value
+    if (
+      scope.writeBusy()
+      || scope.role !== 'headquarters'
+      || scope.storeId === null
+      || order?.status !== 'paid'
+      || !order.recipient
+      || order.shipment?.status !== (action === 'ship' ? 'pending' : 'shipped')
+    ) return
+    shipmentAction.value = action
+    shipmentResult.value = null
+
+    try {
+      try {
+        // 回應需仍屬於本工作區及原單，付款識別也不可被配送回應替換。
+        const updated = await updateShipment(order.id, scope.storeId, action, scope.csrfToken(), scope.signal)
+        if (scope.signal.aborted || selectedOrder.value !== order.id) return
+        acceptPaymentIdentity(updated)
+        detail.value = updated
+        detailError.value = ''
+        shipmentResult.value = 'confirmed'
+      } catch (error) {
+        // 會話失效交由上層重新登入；不保存任何待自動補送的配送指令。
+        if (scope.signal.aborted || selectedOrder.value !== order.id) return
+        if (needsSession(error)) {
+          scope.sessionExpired()
+          return
+        }
+        shipmentResult.value = (
+          error instanceof ApiError
+          && error.status === 409
+          && error.code === 'ORDER_STATE_CONFLICT'
+        ) ? 'conflict' : 'unknown'
+        await readDetail(order.id)
+      }
+
+      // 必要讀回期間持續鎖住導覽與寫入，失敗時 detail 保持空值供手動唯讀重試。
+      if (scope.signal.aborted || selectedOrder.value !== order.id) return
+      void focusDetail(order.id)
+    } finally {
+      shipmentAction.value = null
+    }
   }
 
   // 只有目前詳情仍為待付款才送出取消，並回讀同一筆訂單確認目前狀態。
@@ -279,7 +339,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
   onBeforeUnmount(leaveDetail)
 
   return {
-    selectedOrder, detail, detailError, paymentAction, cancelling, cancelFeedback, paymentFeedback, checkoutRetryAvailable,
-    viewOrder, leaveDetail, acceptCreated, readDetail, requestCancel, requestPayment,
+    selectedOrder, detail, detailError, paymentAction, shipmentAction, cancelling, cancelFeedback, paymentFeedback, shipmentFeedback, checkoutRetryAvailable,
+    viewOrder, leaveDetail, acceptCreated, readDetail, requestCancel, requestPayment, requestShipment,
   }
 }

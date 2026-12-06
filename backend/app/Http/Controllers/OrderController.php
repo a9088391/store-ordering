@@ -118,6 +118,28 @@ final class OrderController
         return $this->paymentResponse($request, $order, start: false);
     }
 
+    // 總部以原出貨紀錄開始模擬配送，重送時回傳同一張訂單的目前進度。
+    public function ship(Request $request, string $order): JsonResponse
+    {
+        return $this->shipmentResponse($request, $order, deliver: false);
+    }
+
+    // 送達必須在出貨之後，終局重送不新增配送節點。
+    public function deliver(Request $request, string $order): JsonResponse
+    {
+        return $this->shipmentResponse($request, $order, deliver: true);
+    }
+
+    // 物流入口共用安全識別與狀態衝突格式，具體授權及交易仍由應用邊界處理。
+    private function shipmentResponse(Request $request, string $order, bool $deliver): JsonResponse
+    {
+        $result = $this->reservations->advanceShipment($request->user(), $this->orderId($order), $deliver);
+
+        return $result instanceof OrderConflict
+            ? response()->json(['code' => $result->value, 'message' => '此訂單目前無法執行此配送操作。'], 409)
+            : response()->json(['data' => $result]);
+    }
+
     // 兩個付款入口都回傳最新詳情，狀態不允許時保留既有的訂單衝突代碼。
     private function paymentResponse(Request $request, string $order, bool $start): JsonResponse
     {

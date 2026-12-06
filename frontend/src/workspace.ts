@@ -3,6 +3,7 @@ import { ApiError } from './api'
 export type WorkspacePage = 'inventory' | 'list' | 'create' | 'detail' | 'payments'
 
 export interface OrderScope {
+  role: 'headquarters' | 'staff' | 'customer'
   actorId: number
   draftScope?: string
   storeId: number | null
