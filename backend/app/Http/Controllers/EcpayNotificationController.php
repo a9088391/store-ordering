@@ -21,6 +21,7 @@ final readonly class EcpayNotificationController
     // 綠界通知必須回純文字，任何非綁定資料不觸發查單或業務異動。
     public function __invoke(Request $request): Response
     {
+        // 在解析原始表單前核對設定，再拒絕錯誤媒體型別及歧義通知。
         EcpayProtocol::requireConfigured();
         $type = strtolower(trim(explode(';', $request->header('Content-Type', ''), 2)[0]));
         $fields = $type === 'application/x-www-form-urlencoded' ? EcpayProtocol::parse($request->getContent()) : null;
@@ -38,7 +39,8 @@ final readonly class EcpayNotificationController
         // 簽章正確仍只信任既有的本機意圖，不接受通知建立交易或替換金額。
         $intent = DB::table('payment_intents')
             ->where('provider', 'ecpay')
-            ->where('merchant_trade_no', $fields['MerchantTradeNo'])->first();
+            ->where('merchant_trade_no', $fields['MerchantTradeNo'])
+            ->first();
         if (
             $intent === null
             || !$this->reservations->acceptsEcpayNotification((int) $intent->order_id, $fields)
@@ -58,6 +60,7 @@ final readonly class EcpayNotificationController
             $reason,
             $fields,
         );
+        // 依鎖內重核結果區分綁定無效、查單未知與可確認接收。
         if ($retry === null) {
             return $this->reply('0|INVALID', 400);
         }

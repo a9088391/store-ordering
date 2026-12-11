@@ -24,6 +24,7 @@ final readonly class PaymentNotifications
 
         // 先領取事件鍵且不參照訂單，避免在既有的門市鎖之前持有訂單外鍵鎖。
         return DB::transaction(function () use ($identity, $eventId, $hash, $payment): int {
+            // 首次收件鍵與本文雜湊一起領取；相同本文重送沿用首次已提交的結果。
             $receipts = DB::table('payment_notification_receipts');
             $claimed = $receipts->insertOrIgnore($identity + ['body_hash' => $hash, 'status' => 422]);
             $receipt = $receipts->where($identity);

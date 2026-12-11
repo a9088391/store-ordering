@@ -22,6 +22,7 @@ const main = useTemplateRef<HTMLElement>('main')
 
 // 只採用後端回傳的授權清單，單一門市沒有切換控制。
 const store = computed(() => stores.value?.find((entry) => entry.id === storeId.value))
+// 忙碌與訂單頁狀態只由子工作區及目前導覽推導，供畫面控制共用。
 const busy = computed(() => orderBusy.value || paymentBusy.value)
 const orderPage = computed(() => ['list', 'create', 'detail'].includes(activePage.value))
 
@@ -37,6 +38,7 @@ const headingId: Record<WorkspacePage, string> = {
 watch(storesRetry, async (_attempt, _previous, onCleanup) => {
   // 清除舊選取，避免重試期間顯示舊門市內容。
   const controller = new AbortController()
+  // 重讀或卸載時中止此 controller，避免舊門市清單回來更新新畫面。
   onCleanup(() => controller.abort())
   stores.value = null
   storeId.value = null
@@ -58,6 +60,7 @@ watch(storesRetry, async (_attempt, _previous, onCleanup) => {
 
 // 順著使用者選取移動焦點；離開詳情後可從清單頂端繼續操作。
 watch(activePage, (page) => {
+  // 先找到新頁標題再聚焦，讓焦點移動跟在實際渲染之後。
   const target = main.value?.querySelector<HTMLElement>(`#${headingId[page]}`)
   target?.focus()
 }, { flush: 'post' })
@@ -72,6 +75,7 @@ function navigate(page: 'inventory' | 'list' | 'create' | 'payments'): void {
   } else if (page !== 'inventory' && !store.value) {
     return
   }
+  // 只有實際切回庫存才增加版本，接著更新目前顯示頁面。
   if (page === 'inventory' && activePage.value !== page) stockRevision.value++
   activePage.value = page
 }
@@ -82,6 +86,7 @@ function changeStore(event: Event): void {
   // 再核對清單，避免接受不屬於此帳號的 DOM 選項。
   const next = Number((event.target as HTMLSelectElement).value)
   if (!stores.value?.some((entry) => entry.id === next)) return
+  // 選項通過目前清單核對後才套用門市；舊訂單頁返回新店清單。
   storeId.value = next
   if (orderPage.value) activePage.value = 'list'
 }

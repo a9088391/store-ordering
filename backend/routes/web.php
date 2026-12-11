@@ -9,6 +9,7 @@ use App\Http\Controllers\EcpayController;
 use App\Http\Controllers\SessionController;
 use Illuminate\Support\Facades\Route;
 
+// 首頁只提供同來源前端容器，私人資料仍須經下方 API 權限檢查。
 Route::view('/', 'app');
 
 // 同來源 API 採 web middleware，共享 Laravel session 與 CSRF 驗證。

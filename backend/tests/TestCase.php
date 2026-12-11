@@ -33,11 +33,13 @@ abstract class TestCase extends BaseTestCase
     // 在隔離測試交易覆寫資料庫牆鐘，回滾後恢復 PostgreSQL 的原始函式及搜尋路徑。
     protected function setDatabaseClock(string $time): void
     {
+        // 在測試外層交易建立專用時鐘函式，不修改 pg_catalog 的原始函式。
         DB::statement('CREATE SCHEMA IF NOT EXISTS order_api_clock');
         DB::unprepared(<<<'SQL'
             CREATE OR REPLACE FUNCTION order_api_clock.clock_timestamp() RETURNS timestamptz
             LANGUAGE sql VOLATILE AS $$ SELECT current_setting('store_ordering.test_clock')::timestamptz $$
             SQL);
+        // 只在目前交易優先解析專用函式，並以區域設定提供本次固定牆鐘。
         DB::statement('SET LOCAL search_path TO order_api_clock, pg_catalog, public');
         DB::scalar("SELECT set_config('store_ordering.test_clock', ?, true)", [$time]);
     }

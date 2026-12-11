@@ -16,6 +16,7 @@ let checkReason: SessionCheck | undefined
 
 // 重新讀取會話後，根據觀察到的身分說明下一步，不推定前次操作是否送達。
 function sessionFeedback(reason: SessionCheck | undefined, authenticated: boolean): string {
+  // 依前次登入、登出或失效原因解釋目前觀察結果，不把讀取成功當成原寫入成功。
   if (reason === 'login') {
     return authenticated ? '已確認登入狀態。' : '目前尚未登入，請重新輸入密碼。'
   }
@@ -30,6 +31,7 @@ function sessionFeedback(reason: SessionCheck | undefined, authenticated: boolea
 
 // 只把契約明定為拒絕的登入回應當成可直接修正的錯誤。
 function rejectedLogin(error: unknown): string | undefined {
+  // 只辨認 API 明定的拒絕；其餘錯誤保留給會話回讀處理。
   if (!(error instanceof ApiError)) return
 
   if (error.status === 401 && error.code === 'INVALID_CREDENTIALS') {
@@ -47,6 +49,7 @@ function rejectedLogin(error: unknown): string | undefined {
 
 // 暫停使用舊身分和 token，直到伺服器回應目前有效的會話。
 async function readSession(): Promise<void> {
+  // 先卸載舊身分工作區並清掉舊提示，避免確認期間沿用舊資料。
   session.value = null
   feedback.value = ''
 
@@ -66,6 +69,7 @@ async function readSession(): Promise<void> {
 
 // 初始載入、手動重試及受保護查詢失效都走同一個會話確認入口。
 async function refreshSession(reason?: SessionCheck): Promise<void> {
+  // 共用等待旗標阻止重複確認，並保留尚未解決的原操作原因。
   if (pending.value) return
   pending.value = true
   checkReason = reason ?? checkReason
@@ -73,6 +77,7 @@ async function refreshSession(reason?: SessionCheck): Promise<void> {
   try {
     await readSession()
   } finally {
+    // 不論回讀成敗都解除等待，讓使用者能再次手動確認。
     pending.value = false
   }
 }
@@ -112,6 +117,7 @@ async function changeSession(action: 'login' | 'logout'): Promise<void> {
       await readSession()
     }
   } finally {
+    // 完成或失敗後解除提交旗標，不自動補送登入或登出。
     pending.value = false
   }
 }

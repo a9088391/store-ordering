@@ -27,6 +27,7 @@ const emit = defineEmits<{ back: []; retry: []; cancel: []; payment: [action: Pa
 
 // 一次對照訂購明細的品項名稱，異動紀錄仍以原本的品項識別為準。
 const productNames = computed(() => {
+  // 以商品識別建立名稱對照，缺少詳情時維持空對照而不杜撰品項。
   return new Map(props.detail?.items.map((item) => [item.productId, item.name]))
 })
 </script>
@@ -129,7 +130,11 @@ const productNames = computed(() => {
                 <time :datetime="event.occurredAt">{{ dateFormat.format(new Date(event.occurredAt)) }}</time>
               </li>
             </ol>
-            <div v-if="headquarters && detail.status === 'paid' && detail.shipment.status !== 'delivered'" class="actions">
+            <div v-if="
+              headquarters
+              && detail.status === 'paid'
+              && detail.shipment.status !== 'delivered'
+            " class="actions">
               <button
                 v-if="detail.shipment.status === 'pending'" type="button" :disabled="busy"
                 @click="emit('shipment', 'ship')"

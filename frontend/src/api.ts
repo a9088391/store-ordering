@@ -175,6 +175,7 @@ export class ApiError extends Error {
 
 // Laravel 提供同來源 cookie session；遇到非 API 重新導向時停止讀取。
 async function request<T>(path: string, options?: RequestInit, expectedStatuses?: number[]): Promise<T> {
+  // 以同來源模式及固定 API 前綴送出，讓瀏覽器沿用目前 session。
   const response = await fetch(`/api${path}`, {
     ...options,
     mode: 'same-origin',
@@ -194,38 +195,51 @@ async function request<T>(path: string, options?: RequestInit, expectedStatuses?
   if (expectedStatuses && !expectedStatuses.includes(response.status)) {
     throw new Error('API 成功狀態與契約不符。')
   }
+  // HTTP 與成功狀態核對完成後才解析成功本文，解析失敗仍由呼叫端保留未知結果。
   return await response.json() as T
 }
 
 // 身分會控制受保護畫面，只有完整的角色、門市和帳號資訊可用來切換。
 function isSessionUser(user: unknown): user is SessionUser {
+  // 先排除非物件，後續欄位判斷才有可驗證的候選值。
   if (typeof user !== 'object' || user === null) return false
 
   const candidate = user as Partial<SessionUser>
+  // 逐欄核對身分及角色專屬欄位；此檢查只保護畫面，授權仍由伺服器執行。
   return (
     typeof candidate.id === 'number'
     && Number.isSafeInteger(candidate.id)
     && typeof candidate.name === 'string'
     && (
-      (candidate.role === 'headquarters' && candidate.storeId === null)
+      (
+        candidate.role === 'headquarters'
+        && candidate.storeId === null
+      )
       || (
         candidate.role === 'customer'
         && candidate.storeId === null
         && typeof candidate.draftScope === 'string'
         && /^[0-9a-f]{64}$/.test(candidate.draftScope)
       )
-      || (candidate.role === 'staff' && Number.isSafeInteger(candidate.storeId))
+      || (
+        candidate.role === 'staff'
+        && Number.isSafeInteger(candidate.storeId)
+      )
     )
   )
 }
 
 // 會話回應若不完整，交由上層重新確認，不沿用原有身分或 CSRF token。
 async function requestSession(path: string, options: RequestInit): Promise<Session> {
+  // 先取得同來源會話，再確認身分與 token 都足以重建工作區。
   const session = await request<Session | null>(path, options)
   if (
     typeof session?.csrfToken !== 'string'
     || session.csrfToken.length === 0
-    || (session.user !== null && !isSessionUser(session.user))
+    || (
+      session.user !== null
+      && !isSessionUser(session.user)
+    )
   ) {
     throw new Error('會話回應不完整。')
   }
@@ -287,6 +301,7 @@ export function isPositiveSafeInteger(value: unknown): value is number {
 
 // 核對保存的操作本文仍符合目前門市及品項限制，避免重送不完整資料。
 export function readOrderDraft(body: string, storeId: number | null): OrderDraft {
+  // 先解析保存的原始字串並檢查操作外形，拒絕缺少身分範圍或品項的本文。
   const draft = JSON.parse(body) as OrderDraft | null
   if (
     !draft
@@ -315,6 +330,7 @@ export function readOrderDraft(body: string, storeId: number | null): OrderDraft
 
 // 收件資料保留原值；依 Unicode 字元數限制，拒絕控制字元、格式字元及純空白。
 export function isRecipient(value: unknown): value is Recipient {
+  // 先確認物件外形，再由逐欄回呼核對原始收件文字。
   if (typeof value !== 'object' || value === null) return false
   const recipient = value as Partial<Recipient>
   // 逐欄驗證原值，不能把截短或清理後的文字當作相同操作本文。
@@ -332,12 +348,17 @@ export function isRecipient(value: unknown): value is Recipient {
 // 顧客商品目錄不提供門市庫存；只接受可顯示的價格及完整分頁。
 export async function getProducts(page: number, signal: AbortSignal): Promise<ProductPage> {
   const result = await request<ProductPage | null>(`/products?page=${page}`, { signal })
+  // 讀取指定頁後逐筆核對商品、價格與分頁，防止不完整成功資料進入畫面。
   if (
     !Array.isArray(result?.data)
     || result.meta?.page !== page
     || !isPositiveSafeInteger(result.meta.perPage)
     || result.meta.perPage > 100
-    || (result.meta.total !== 0 && !isPositiveSafeInteger(result.meta.total))
+    || (
+      result.meta.total !== 0
+      && !isPositiveSafeInteger(result.meta.total)
+    )
+    // 每筆商品都核對識別、名稱與價格，不只驗證回應外形。
     || !result.data.every((product) => (
       isPositiveSafeInteger(product?.id)
       && typeof product.name === 'string'
@@ -407,10 +428,16 @@ function hasCompleteStockLedger(order: OrderDetail): boolean {
 // 付款識別及狀態必須與訂單狀態一致；未付款及未發起的訂單沒有付款資料。
 function hasCoherentPayment(order: OrderDetail): boolean {
   const payment = order.payment
-  if (order.status === 'awaiting_payment' || order.status === 'cancelled' || order.status === 'expired') {
+  // 尚未發起或已在付款前取消、到期的訂單，不得帶有付款資料。
+  if (
+    order.status === 'awaiting_payment'
+    || order.status === 'cancelled'
+    || order.status === 'expired'
+  ) {
     return payment === null
   }
 
+  // 其餘狀態須保有合法付款識別、狀態及待確認原因。
   if (
     !payment
     || !isUuid(payment.id)
@@ -434,6 +461,7 @@ function hasCoherentPayment(order: OrderDetail): boolean {
     return false
   }
 
+  // 最後依訂單終局核對付款終局；只有處理中允許保留待確認原因。
   if (order.status === 'processing') return payment.status === 'pending'
   if (order.status === 'paid') return payment.status === 'paid' && payment.pendingReason === null
   return payment.status === 'failed' && payment.pendingReason === null
@@ -445,6 +473,7 @@ function hasValidAnomalies(anomalies: unknown): anomalies is PaymentAnomaly[] {
     'invalid_response', 'payment_id_mismatch', 'order_id_mismatch',
     'amount_mismatch', 'currency_mismatch', 'terminal_conflict', 'event_content_conflict', 'callback_mismatch',
   ]
+  // 逐筆原因查詢共用允許清單，時間也必須通過相同 UTC 驗證。
   return Array.isArray(anomalies) && anomalies.every((anomaly) => (
     reasons.includes(anomaly?.reason)
     && isUtcTimestamp(anomaly.occurredAt)
@@ -453,9 +482,11 @@ function hasValidAnomalies(anomalies: unknown): anomalies is PaymentAnomaly[] {
 
 // 配送歷程只能是固定節點的前綴；微秒 UTC 字串補齊後比較，避免毫秒截斷漏掉倒序。
 function hasCoherentShipment(order: OrderDetail): boolean {
+  // 先依是否為顧客單及付款終局，區分未提供、未建立與已存在的配送。
   if (!order.recipient) return order.shipment === undefined
   if (order.status !== 'paid') return order.shipment === null
   const shipment = order.shipment
+  // 已付款顧客單的配送必須是固定節點前綴，不能缺漏既有歷程。
   const statuses: ShipmentStatus[] = ['pending', 'shipped', 'delivered']
   if (
     !shipment
@@ -472,6 +503,7 @@ function hasCoherentShipment(order: OrderDetail): boolean {
       || !isUtcTimestamp(event.occurredAt)
       || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/.test(event.occurredAt)
     ) return false
+    // 將最多六位的小數補齊後按原 UTC 字串比較，避免毫秒轉型丟掉順序精度。
     const current = event.occurredAt.replace(/(?:\.(\d+))?Z$/, (_match, fraction: string | undefined) => `.${(fraction ?? '').padEnd(6, '0')}Z`)
     if (current < previous) return false
     previous = current
@@ -543,7 +575,11 @@ export async function getOrders(
     || result.meta?.page !== page
     || !isPositiveSafeInteger(result.meta.perPage)
     || result.meta.perPage > 100
-    || (result.meta.total !== 0 && !isPositiveSafeInteger(result.meta.total))
+    || (
+      result.meta.total !== 0
+      && !isPositiveSafeInteger(result.meta.total)
+    )
+    // 清單逐列套用相同身分範圍驗證，不能只信任分頁資訊。
     || !result.data.every((order) => isOrderSummary(order, storeId, actorId))
   ) throw new Error('訂單清單回應不完整。')
   return result
@@ -551,6 +587,7 @@ export async function getOrders(
 
 // 詳情以所選單號與目前門市核對，避免替換成其他訂單。
 export async function getOrder(id: number, storeId: number | null, signal: AbortSignal, actorId?: number): Promise<OrderDetail> {
+  // 讀取後同時核對詳情外形及指定單號，才將資料交給目前工作區。
   const result = await request<{ data: OrderDetail } | null>(`/orders/${id}`, { signal })
   if (!isOrderDetail(result?.data, storeId, actorId) || result.data.id !== id) {
     throw new Error('訂單詳情回應不完整。')
@@ -566,6 +603,7 @@ export async function createOrder(
   csrfToken: string,
   signal: AbortSignal,
 ): Promise<OrderDetail> {
+  // 只送出保存的原始本文，並限制可接受的首次建立與同鍵重送狀態。
   const result = await request<{ data: OrderDetail } | null>('/orders', {
     method: 'POST',
     body,
@@ -601,6 +639,7 @@ export async function cancelOrder(
   signal: AbortSignal,
   actorId?: number,
 ): Promise<OrderDetail> {
+  // 送出一次取消後核對完整詳情及取消終局，不把任意成功回應當成已取消。
   const result = await request<{ data: OrderDetail } | null>(`/orders/${id}/cancel`, {
     method: 'POST',
     headers: { 'X-CSRF-TOKEN': csrfToken },
@@ -622,6 +661,7 @@ export async function updateShipment(
   csrfToken: string,
   signal: AbortSignal,
 ): Promise<OrderDetail> {
+  // 送出所選配送動作後，逐項核對原單與該動作允許的配送現況。
   const result = await request<{ data: OrderDetail } | null>(`/orders/${id}/shipment/${action}`, {
     method: 'POST',
     headers: { 'X-CSRF-TOKEN': csrfToken },
@@ -647,6 +687,7 @@ async function updatePayment(
   csrfToken: string,
   signal: AbortSignal,
 ): Promise<OrderDetail> {
+  // 付款啟動與查詢共用相同傳輸入口，回應仍須通過原單與狀態檢查。
   const result = await request<{ data: OrderDetail } | null>(`/orders/${id}/${action}`, {
     method: 'POST',
     headers: { 'X-CSRF-TOKEN': csrfToken },
@@ -689,6 +730,7 @@ export async function requestEcpay(
   csrfToken: string,
   signal: AbortSignal,
 ): Promise<{ data: OrderDetail; checkout: EcpayCheckout | null }> {
+  // 只送出本人原單的指定操作；結帳表單仍須在後續逐欄核對。
   const result = await request<{ data: OrderDetail; checkout?: EcpayCheckout | null } | null>(`/orders/${id}/ecpay/${action}`, {
     method: 'POST',
     headers: { 'X-CSRF-TOKEN': csrfToken },
@@ -716,6 +758,7 @@ export async function requestEcpay(
     || !checkout.fields
     || typeof checkout.fields !== 'object'
     || Array.isArray(checkout.fields)
+    // 每個供應商欄位都必須是文字值，避免不完整欄位進入原生表單。
     || !Object.values(checkout.fields).every((field) => typeof field === 'string')
     || checkout.fields.MerchantTradeNo !== result.data.payment?.merchantTradeNo
     || checkout.fields.MerchantID !== '3002607'
@@ -732,7 +775,12 @@ export async function getMockPayments(
   signal: AbortSignal,
   perPage = 50,
 ): Promise<MockPaymentPage> {
-  if (!isPositiveSafeInteger(page) || !isPositiveSafeInteger(perPage) || perPage > 100) {
+  // 先限制分頁輸入，再送出有限範圍查詢。
+  if (
+    !isPositiveSafeInteger(page)
+    || !isPositiveSafeInteger(perPage)
+    || perPage > 100
+  ) {
     throw new Error('模擬付款分頁參數不正確。')
   }
 
@@ -745,7 +793,10 @@ export async function getMockPayments(
     || result.meta?.page !== page
     || result.meta.perPage !== perPage
     || result.meta.perPage > 100
-    || (result.meta.total !== 0 && !isPositiveSafeInteger(result.meta.total))
+    || (
+      result.meta.total !== 0
+      && !isPositiveSafeInteger(result.meta.total)
+    )
     || !result.data.every(isMockPayment)
   ) throw new Error('模擬付款清單回應不完整。')
   return result
@@ -759,13 +810,18 @@ export async function decideMockPayment(
   signal: AbortSignal,
 ): Promise<MockPayment> {
   if (!isUuid(paymentId)) throw new Error('付款識別不正確。')
+  // UUID 通過後才送出一次決定，回應須維持原付款識別及明確選擇的結果。
   const result = await request<{ data: MockPayment } | null>(`/mock-payments/${paymentId}/decision`, {
     method: 'POST',
     body: JSON.stringify({ status }),
     headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
     signal,
   }, [200])
-  if (!isMockPayment(result?.data) || result.data.paymentId !== paymentId || result.data.status !== status) {
+  if (
+    !isMockPayment(result?.data)
+    || result.data.paymentId !== paymentId
+    || result.data.status !== status
+  ) {
     throw new Error('模擬付款決定回應不完整。')
   }
   return result.data

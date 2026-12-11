@@ -10,6 +10,7 @@ type PaymentResult = 'confirmed' | 'conflict' | 'unknown' | 'not-found' | 'unava
 
 // 訂單詳情負責回讀、取消、付款及配送；付款識別保留到實際換單或離開門市。
 export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => Promise<void>, submitCheckout: (checkout: EcpayCheckout) => void) {
+  // 詳情、操作與回饋集中在同一工作區，離開頁面不另建付款操作。
   const selectedOrder = ref<number | null>(null)
   const detail = shallowRef<OrderDetail | null>(null)
   const detailError = ref('')
@@ -37,9 +38,16 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
 
   // 讀取及付款操作共同核對原識別，避免同一訂單被換成另一筆交易。
   function acceptPaymentIdentity(order: OrderDetail): void {
+    // 先拒絕與已知付款或商店交易不同的回應，再更新本工作區記住的識別。
     if (
-      (selectedPaymentId && order.payment?.id !== selectedPaymentId)
-      || (selectedMerchantTradeNo && order.payment?.merchantTradeNo !== selectedMerchantTradeNo)
+      (
+        selectedPaymentId
+        && order.payment?.id !== selectedPaymentId
+      )
+      || (
+        selectedMerchantTradeNo
+        && order.payment?.merchantTradeNo !== selectedMerchantTradeNo
+      )
     ) throw new Error('付款識別與先前讀取不符。')
     selectedPaymentId = order.payment?.id
     selectedMerchantTradeNo = order.payment?.merchantTradeNo
@@ -47,6 +55,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
 
   // 用回讀狀態說明原訂單的下一步，讀取失敗時維持結果待確認。
   const cancelFeedback = computed(() => {
+    // 先區分明確結果與未知結果，再由回讀詳情提供後續操作提示。
     if (cancelResult.value === 'cancelled') return '已取消訂單。'
     if (cancelResult.value === 'conflict') return '訂單狀態已變更，請查看最新詳情。'
     if (cancelResult.value === 'not-found') return '找不到這筆訂單。'
@@ -60,6 +69,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
 
   // 依安全回讀狀態提供下一步；處理中的付款仍可由背景補辦或手動查詢。
   const paymentFeedback = computed(() => {
+    // 不同結果使用各自的回讀可信度；成功但缺少目前詳情時不顯示過期成功文字。
     if (paymentResult.value === 'unavailable') {
       const readback = detail.value ? '已重新讀取原訂單。' : '原訂單詳情尚未確認，請重新讀取。'
       return `綠界 Stage 暫時無法使用或尚未啟用，請依 README 設定測試環境後再手動操作。${readback}未自動提交付款。`
@@ -113,7 +123,13 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
       detail.value = order
 
       // 再次讀到未知操作的訂單時，同步更新可能已結算或釋放的庫存。
-      if (recheckUnknown && (paymentResult.value === 'unknown' || cancelResult.value === 'unknown')) {
+      if (
+        recheckUnknown
+        && (
+          paymentResult.value === 'unknown'
+          || cancelResult.value === 'unknown'
+        )
+      ) {
         scope.stockChanged()
       }
     } catch (error) {
@@ -122,7 +138,11 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
         checkoutRetryAvailable.value = false
         scope.sessionExpired()
       }
-      else if (error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND') {
+      else if (
+        error instanceof ApiError
+        && error.status === 404
+        && error.code === 'NOT_FOUND'
+      ) {
         detailError.value = '找不到這筆訂單。'
       } else {
         detailError.value = '無法讀取訂單詳情，請重試。'
@@ -132,6 +152,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
 
   // 重新進頁保留同單的待確認回饋，但不把先前頁面的未提交旗標當作重開證據。
   function viewOrder(id: number): void {
+    // 只在可導覽時重開詳情，換單就清掉上一單的操作回饋。
     if (scope.writeBusy()) return
     checkoutRetryAvailable.value = false
     const sameOrder = selectedOrder.value === id
@@ -155,8 +176,14 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
     if (
       selectedOrder.value === order.id
       && (
-        (selectedPaymentId && order.payment?.id !== selectedPaymentId)
-        || (selectedMerchantTradeNo && order.payment?.merchantTradeNo !== selectedMerchantTradeNo)
+        (
+          selectedPaymentId
+          && order.payment?.id !== selectedPaymentId
+        )
+        || (
+          selectedMerchantTradeNo
+          && order.payment?.merchantTradeNo !== selectedMerchantTradeNo
+        )
       )
     ) throw new Error('建單重送回應與已知付款識別不符。')
 
@@ -174,6 +201,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
 
   // 總部明確點擊才送出一次配送操作；未知或衝突先回讀原單，禁止自動重送。
   async function requestShipment(action: ShipmentAction): Promise<void> {
+    // 狀態與總部角色只作畫面守門；實際配送授權及狀態仍由後端判定。
     const order = detail.value
     if (
       scope.writeBusy()
@@ -184,6 +212,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
       || order.shipment?.status !== (action === 'ship' ? 'pending' : 'shipped')
     ) return
     shipmentAction.value = action
+    // 以本次動作維持畫面互斥，直到成功或必要安全回讀結束。
     shipmentResult.value = null
 
     try {
@@ -214,6 +243,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
       if (scope.signal.aborted || selectedOrder.value !== order.id) return
       void focusDetail(order.id)
     } finally {
+      // 結束這次動作後解除配送互斥，不保存任何自動重送指令。
       shipmentAction.value = null
     }
   }
@@ -223,6 +253,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
     // 只接受目前選取且符合狀態契約的訂單。
     const order = detail.value
     if (scope.writeBusy() || order?.status !== 'awaiting_payment') return
+    // 先清除前次取消回饋並鎖住目前操作，避免取消與付款交錯送出。
     cancelling.value = true
     cancelResult.value = null
 
@@ -240,9 +271,17 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
           return
         }
         // 狀態衝突可能已觸發到期釋放；其他無法驗證的回應維持待確認。
-        if (error instanceof ApiError && error.status === 409 && error.code === 'ORDER_STATE_CONFLICT') {
+        if (
+          error instanceof ApiError
+          && error.status === 409
+          && error.code === 'ORDER_STATE_CONFLICT'
+        ) {
           cancelResult.value = 'conflict'
-        } else if (error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND') {
+        } else if (
+          error instanceof ApiError
+          && error.status === 404
+          && error.code === 'NOT_FOUND'
+        ) {
           cancelResult.value = 'not-found'
         } else {
           cancelResult.value = 'unknown'
@@ -254,6 +293,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
       void focusDetail(order.id)
       await readDetail(order.id)
     } finally {
+      // 必要詳情回讀完成才解除取消等待，不讓導覽提前替換工作區。
       cancelling.value = false
     }
   }
@@ -263,12 +303,19 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
     // 只接受目前選取且符合狀態契約的訂單。
     const order = detail.value
     if (scope.writeBusy() || !order) return
+    // 顧客與門市付款使用不同入口，先以原單建立人及收件資料核對適用方向。
     const customer = (
       scope.storeId === null
       && order.createdBy === scope.actorId
       && !!order.recipient
     )
-    if (!customer && (order.recipient || scope.storeId === null)) return
+    if (
+      !customer
+      && (
+        order.recipient
+        || scope.storeId === null
+      )
+    ) return
     if (
       action === 'start'
       && order.status !== 'awaiting_payment'
@@ -280,6 +327,7 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
     ) return
     if (action === 'query' && !['processing', 'paid', 'failed'].includes(order.status)) return
 
+    // 清掉前次付款回饋並記住這次動作，讓必要回讀期間仍維持互斥。
     paymentAction.value = action
     paymentResult.value = null
     // 查詢不構成未提交證據；只有本機明確發起、尚未原生提交的這次 checkout 可重試。
@@ -313,11 +361,23 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
           scope.sessionExpired()
           return
         }
-        if (customer && error instanceof ApiError && error.status === 503) {
+        if (
+          customer
+          && error instanceof ApiError
+          && error.status === 503
+        ) {
           paymentResult.value = 'unavailable'
-        } else if (error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND') {
+        } else if (
+          error instanceof ApiError
+          && error.status === 404
+          && error.code === 'NOT_FOUND'
+        ) {
           paymentResult.value = 'not-found'
-        } else if (error instanceof ApiError && error.status === 409 && error.code === 'ORDER_STATE_CONFLICT') {
+        } else if (
+          error instanceof ApiError
+          && error.status === 409
+          && error.code === 'ORDER_STATE_CONFLICT'
+        ) {
           paymentResult.value = 'conflict'
         } else {
           paymentResult.value = 'unknown'
@@ -328,14 +388,17 @@ export function useOrderDetail(scope: OrderScope, focusDetail: (id: number) => P
       if (selectedOrder.value === order.id && paymentResult.value !== 'confirmed') {
         await readDetail(order.id)
       }
+      // 未知結果先讀回原單，讀取結束後才更新清單及庫存。
       if (scope.signal.aborted) return
       scope.stockChanged()
       if (selectedOrder.value === order.id) void focusDetail(order.id)
     } finally {
+      // 所有出口都結束這次付款等待，未知結果仍由原單詳情及回饋保留。
       paymentAction.value = null
     }
   }
 
+  // 詳情擁有者卸載時取消唯讀請求，與共用工作區的寫入生命週期分開。
   onBeforeUnmount(leaveDetail)
 
   return {

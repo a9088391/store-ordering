@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Hash;
 use PHPUnit\Framework\Assert;
 
 require __DIR__ . '/../../vendor/autoload.php';
+// 載入真正命令與資料庫設定，後續先核對隔離目標才允許建立夾具。
 $app = require __DIR__ . '/../../bootstrap/app.php';
 $app->make(Kernel::class)->bootstrap();
 
@@ -53,6 +54,7 @@ foreach ([$canonical, $staging, $missing] as $path) {
     Assert::assertTrue(chown($path, 12345));
     Assert::assertTrue(chgrp($path, 12346));
 }
+// 外層交易涵蓋 schema、遷移與播種，結束時一起回滾所有合成資料。
 DB::beginTransaction();
 try {
     DB::statement('CREATE SCHEMA ' . $schema);
@@ -65,7 +67,9 @@ try {
     $seedCredentials($staging, ['--upgrade-accounts' => true], 0);
     Assert::assertSame($identity, $credentialIdentity($staging));
     Assert::assertSame($original, file_get_contents($canonical));
-    Assert::assertSame(0, DB::table('users')->where('role', 'customer')->count());
+    Assert::assertSame(0, DB::table('users')
+        ->where('role', 'customer')
+        ->count());
     $prepared = json_decode(file_get_contents($staging), true, flags: JSON_THROW_ON_ERROR);
     Assert::assertCount(5, $prepared);
     Assert::assertCount(5, array_unique($prepared));
@@ -77,7 +81,9 @@ try {
     Assert::assertSame($original, file_get_contents($canonical));
     file_put_contents($staging, $original);
     $seedCredentials($staging, ['--upgrade-accounts' => true], 0);
-    Assert::assertSame(0, DB::table('users')->where('role', 'customer')->count());
+    Assert::assertSame(0, DB::table('users')
+        ->where('role', 'customer')
+        ->count());
     Assert::assertSame($identity, $credentialIdentity($staging));
 
     // 發布後才建立顧客；發布與播種之間中斷，重跑仍沿用同一組已保存憑證。
@@ -103,6 +109,7 @@ try {
     echo "PASS isolated PostgreSQL schema: prepare/publish/seed/retry/missing credentials; "
         . "Linux 12345:12346 0600 inode preserved.\n";
 } finally {
+    // 先回滾 schema 與資料，再清理本次建立的憑證暫存檔。
     DB::rollBack();
     foreach ([$canonical, $staging, $missing] as $path) {
         if (is_file($path)) {
@@ -110,5 +117,6 @@ try {
         }
     }
 }
+// 最後從資料庫讀回，確認測試 schema 已隨交易移除。
 Assert::assertNull(DB::scalar('SELECT schema_name FROM information_schema.schemata WHERE schema_name = ?', [$schema]));
 echo "PASS transaction rolled back; fixture schema removed; no public fallback.\n";

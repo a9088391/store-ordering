@@ -28,6 +28,7 @@ const fields = ref({ ...props.filters })
 
 // 清空編輯欄位並套用，讓新結果從第一頁開始。
 function resetFilters(): void {
+  // 先更新表單空值，再透過既有 apply 事件交回工作區重讀第一頁。
   fields.value = { orderNumber: '', status: '', from: '', to: '' }
   emit('apply', fields.value)
 }

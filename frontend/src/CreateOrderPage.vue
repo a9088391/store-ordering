@@ -32,11 +32,13 @@ const emit = defineEmits<{
   submit: []
 }>()
 
+// 每列依商品識別查找目前價格；內層查詢只補顯示資料，不改動草稿原值。
 // 從目前商品頁補齊復原品項；跨頁草稿優先使用加入時保留的名稱和單價。
 const rows = computed(() => props.lines.map((line) => {
   // 復原資料只含送出的欄位，缺少單價時以空值呈現，不能誤報總額。
   const product = props.catalog?.data.find((item) => item.id === line.productId)
   const name = line.name ?? product?.name ?? `商品 #${line.productId}`
+  // 只有單價、數量及乘法上限都有效時才預估小計，否則保留無法估算。
   const unitPrice = line.unitPrice ?? product?.price
   const quantity = parseDraftQuantity(line.quantity)
   const subtotal = unitPrice
@@ -48,6 +50,7 @@ const rows = computed(() => props.lines.map((line) => {
 
 // 總額只作預覽；在加總前核對安全整數範圍，實際金額仍由後端計算。
 const total = computed(() => {
+  // 逐列檢查加法上限，任何小計未知就不顯示可能失真的總額。
   let sum = 0
   for (const row of rows.value) {
     if (row.subtotal === null || row.subtotal > Number.MAX_SAFE_INTEGER - sum) return null
@@ -112,7 +115,11 @@ function updateQuantity(productId: number, event: Event): void {
         </nav>
       </template>
 
-      <fieldset class="draft-lines" :disabled="hasPending || storageBlocked || busy">
+      <fieldset class="draft-lines" :disabled="
+        hasPending
+        || storageBlocked
+        || busy
+      ">
         <legend class="visually-hidden">已選品項</legend>
         <div v-if="rows.length" class="table-wrap" tabindex="0" role="region" aria-label="訂購品項表格">
           <table class="form-table" aria-label="訂購品項">
@@ -154,7 +161,11 @@ function updateQuantity(productId: number, event: Event): void {
         </div>
         <p v-else class="notice">尚未新增品項。</p>
       </fieldset>
-      <fieldset v-if="customer" class="recipient-fields" :disabled="hasPending || storageBlocked || busy">
+      <fieldset v-if="customer" class="recipient-fields" :disabled="
+        hasPending
+        || storageBlocked
+        || busy
+      ">
         <legend>合成收件資料</legend>
         <p class="notice">請使用合成資料。固定由台北出貨，全部品項有貨才成立並保留庫存；建單後可在原訂單前往綠界測試付款，尚未啟用時會提示。</p>
         <label for="recipient-name">收件姓名</label>
@@ -174,7 +185,11 @@ function updateQuantity(productId: number, event: Event): void {
           :disabled="storageBlocked || busy"
           @click="emit('submit')"
         >確認同一筆訂單</button>
-        <button v-else type="submit" :disabled="lines.length === 0 || storageBlocked || busy">建立訂單</button>
+        <button v-else type="submit" :disabled="
+          lines.length === 0
+          || storageBlocked
+          || busy
+        ">建立訂單</button>
         <button class="secondary" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
       </div>
     </form>

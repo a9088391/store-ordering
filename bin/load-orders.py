@@ -56,6 +56,7 @@ def require(valid, code):
 
 # 只接受目前使用者的私有一般檔案，限制輸入大小且拒絕追蹤符號連結。
 def private_file(path):
+    # 同一個已開啟描述符用於權限與內容檢查，避免重新開檔時換成另一個目標。
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
         info = os.fstat(source.fileno())
         require(
@@ -64,6 +65,7 @@ def private_file(path):
             and info.st_uid == os.getuid(),
             "invalid_private_file",
         )
+        # 多讀一個位元組辨識超限檔案，不將未受限內容全部載入記憶體。
         data = source.read(4097)
         require(len(data) <= 4096, "private_file_too_large")
         return data
@@ -76,6 +78,7 @@ def env_values(data):
 
 # 只透過 bin/local 釘選的本機 socket 操作指定容器，外部輸出由呼叫端自行驗證。
 def docker(*args, data=None, timeout=12):
+    # 先拒絕遠端 socket 或額外 context，才將參數原樣交給 Docker 子程序。
     endpoint = os.environ.get("DOCKER_HOST", "")
     require(endpoint.startswith("unix:///") and not os.environ.get("DOCKER_CONTEXT"), "invalid_docker_socket")
     return subprocess.run(
@@ -89,9 +92,11 @@ def docker(*args, data=None, timeout=12):
 
 # 以固定容器 ID 再核對掛載、服務連線及憑證，避免相似名稱指到其他環境。
 def verify_target(project, local, db_id, app_id):
+    # 先依精確 ID 取得容器資料；後續檢查失敗時不進入登入或播種。
     result = docker("inspect", "--type", "container", db_id, app_id)
     require(result.returncode == 0, "inspect_failed")
     db, app = json.loads(result.stdout)
+    # 讀取本次專案的私有設定，先檢查憑證形狀再核對實際環境。
     runtime = private_file(local / "runtime.env")
     settings = env_values(runtime)
     settings.update(env_values(private_file(local / "mock-payment.env")))
@@ -117,6 +122,7 @@ def verify_target(project, local, db_id, app_id):
             and set(networks) == {f"{project}_default"},
             f"wrong_{service}_container",
         )
+    # PostgreSQL 掛載必須是本次專案可寫資料卷，不接受同路徑的其他儲存來源。
     require(
         [
             (mount["Type"], mount.get("Name"), mount["RW"])
@@ -125,6 +131,7 @@ def verify_target(project, local, db_id, app_id):
         ] == [("volume", f"{project}_postgres-data", True)],
         "wrong_database_mount",
     )
+    # 卷內 owner 指紋同時綁定 checkout 與 runtime 原文，防止沿用其他設定的資料卷。
     owner = docker("exec", "--user", "postgres", db_id, "readlink", "/var/lib/postgresql/.store-ordering-owner")
     require(
         owner.returncode == 0 and owner.stdout.decode().rstrip("\n") == f"{ROOT}|{hashlib.sha256(runtime).hexdigest()}",
@@ -164,6 +171,7 @@ def verify_target(project, local, db_id, app_id):
 
 # 測試 SQL 走資料庫容器內 socket，以各自服務角色連線；只有種子檔可寫入。
 def sql(db_id, database, operation, query, *, cutoff=0, timeout=12):
+    # 由資料庫選定服務角色，並在 SQL 前核對實際 database 與 user。
     role, secret = (APP_USER, APP_PASSWORD) if database == APP_DB else (MOCK_USER, MOCK_PASSWORD)
     guard = (
         "\\o /dev/null\n"
@@ -172,6 +180,7 @@ def sql(db_id, database, operation, query, *, cutoff=0, timeout=12):
     )
     # 使用容器現有憑證，不在主機子程序的命令列中傳送密碼。
     options = "-c statement_timeout=8000 -c lock_timeout=3000"
+    # 除明確播種外一律設為唯讀，並限制查詢及等鎖時間。
     if operation != "seed":
         options += " -c default_transaction_read_only=on"
     process = docker(
@@ -184,35 +193,42 @@ def sql(db_id, database, operation, query, *, cutoff=0, timeout=12):
         data=(guard + query).encode(),
         timeout=timeout,
     )
+    # 只保留 SQLSTATE 或退出碼，不將可能含資料的 stderr 帶入摘要。
     if process.returncode:
         states = re.findall(rb"(?:ERROR|FATAL):\s+([0-9A-Z]{5})\b", process.stderr)
         detail = states[-1].decode() if states else str(process.returncode)
         raise InvalidRun(f"{operation}_psql_{detail}")
+    # 成功的查詢僅解析 JSON 輸出；播種等無回傳內容的操作維持 None。
     return json.loads(process.stdout) if process.stdout.strip() else None
 
 
 # 同一條 loopback 入口處理登入、業務操作與回呼，直接記下完整 HTTP 來回時間。
 def send_http(method, path, body=None, headers=None, issue=None):
+    # 建立有期限的單次連線，JSON 標頭只在存在本文時加入。
     connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
     request_headers = {"Accept": "application/json", **(headers or {})}
     if body is not None:
         request_headers["Content-Type"] = "application/json"
     send = partial(connection.request, method, path, body=body, headers=request_headers)
     try:
+        # 量測請求先連線再交給時槽回呼；一般登入請求直接發送。
         if issue is None:
             send()
         else:
             connection.connect()
             issue(send)
+        # 讀取上限多一個位元組供呼叫端判斷超限，完成時記下單調時鐘。
         with connection.getresponse() as response:
             data = response.read(1_048_577)
             return response.status, response.headers, data, time.monotonic()
     finally:
+        # 成功、送出失敗與讀回失敗都關閉這次連線。
         connection.close()
 
 
 # 核對三種帳號的真實登入、會話輪替及門市綁定；不將會話值寫入量測證據。
 def authenticate(local, cookie_name):
+    # 私有帳號檔只接受預期三個帳號，避免將其他憑證送往量測入口。
     accounts = json.loads(private_file(local / "accounts.json"))
     require(isinstance(accounts, dict) and set(accounts) == {HQ, *STAFF}, "invalid_accounts")
     sessions = {}
@@ -221,7 +237,12 @@ def authenticate(local, cookie_name):
         status, headers, raw, _ = send_http("GET", "/api/session")
         payload = json.loads(raw)
         cookie = session_cookie(headers, cookie_name)
-        require(status == 200 and payload["user"] is None and bool(payload["csrfToken"]), "anonymous_session_failed")
+        require(
+            status == 200
+            and payload["user"] is None
+            and bool(payload["csrfToken"]),
+            "anonymous_session_failed")
+        # 密碼先核對合成憑證形狀，再沿同一匿名會話及 token 送往登入路由。
         password = accounts[email]
         require(isinstance(password, str) and bool(re.fullmatch(r"[0-9a-f]{36}", password)), "invalid_account_secret")
         status, headers, raw, _ = send_http(
@@ -243,12 +264,14 @@ def authenticate(local, cookie_name):
             and new_cookie != cookie,
             "login_failed",
         )
+        # 只有身分、門市與輪替結果都相符，才保留正式請求所需的會話標頭。
         sessions[email] = (user, {"Cookie": new_cookie, "X-CSRF-TOKEN": logged["csrfToken"]})
     return sessions
 
 
 # 只重送已核對的會話 cookie，排除 XSRF 輔助 cookie 及其他回應標頭。
 def session_cookie(headers, name):
+    # 彙整各個 Set-Cookie，再只取指定名稱供下一次請求使用。
     cookies = SimpleCookie()
     for header in headers.get_all("Set-Cookie", []):
         cookies.load(header)
@@ -276,12 +299,14 @@ class Slot:
 
 # 每 10 秒建立完整一組配額，四段均穿插讀取，讓相依操作間有 2.5 秒。
 def schedule(seconds):
+    # 每組涵蓋十秒；各寫入階段沿用同一批 chain，維持可重現的相依順序。
     for cohort in range(seconds // 10):
         reads = Counter()
         for stage in WRITES:
             for repeat in range(5):
                 for place, kind in enumerate(PATTERN):
                     index = cohort * 200 + WRITES.index(stage) * 50 + repeat * 10 + place
+                    # 寫入按 chain 交替分店；讀取各自輪替，保持每種操作的門市配額。
                     if kind == "write":
                         member = repeat * 4 + (1, 3, 6, 8).index(place)
                         yield Slot(index, stage, member % 2, cohort * 20 + member)
@@ -302,9 +327,11 @@ def operation_key(project, phase, chain):
 
 # 將測試事件原文按付款識別批次讀回，測試流量不另呼叫應用程式入口。
 def get_events(db_id, ids):
+    # 僅將通過 UUID 形狀檢查的識別放進查詢，空批次直接略過資料庫。
     require(all(UUID.fullmatch(payment_id) for payment_id in ids), "invalid_event_query_ids")
     if not ids:
         return {}
+    # 一次讀回批次事件的原始 UTF-8 位元組，供回呼驗簽使用。
     values = ", ".join(f"'{payment_id}'" for payment_id in ids)
     rows = sql(db_id, MOCK_DB, "event_prefetch", f"""
         SELECT COALESCE(json_agg(json_build_array(payment_id, event_id,
@@ -316,10 +343,12 @@ def get_events(db_id, ids):
 
 # 將請求與預定識別綁在一起，正式路徑上的 Cookie、CSRF 及原文驗簽都會生效。
 def request_for(slot, phase, context, prior):
+    # 從已驗證的門市會話與固定商品組成各入口所需資料。
     operation = slot.operation
     user, headers = context["sessions"][STAFF[slot.store]]
     store = user["storeId"]
     product = context["product"]
+    # 讀取入口使用當店識別，明細另從已保存的歷史樣本選取。
     if operation == "list":
         return "GET", f"/api/orders?storeId={store}", None, headers, None
     if operation == "detail":
@@ -328,6 +357,7 @@ def request_for(slot, phase, context, prior):
         return "GET", f"/api/orders/{fixture['id']}", None, headers, fixture
     if operation == "inventory":
         return "GET", f"/api/stores/{store}/inventory", None, headers, None
+    # 新單用可重現操作鍵；後續付款僅接續同一 chain 已確認的訂單。
     if operation == "create":
         body = {
             "storeId": store,
@@ -337,6 +367,7 @@ def request_for(slot, phase, context, prior):
         return "POST", "/api/orders", json.dumps(body).encode(), headers, None
     if operation == "start":
         return "POST", f"/api/orders/{prior['order_id']}/payment", b"{}", headers, None
+    # 付款決定改用總部會話，門市會話不承擔總部操作。
     if operation == "decision":
         headers = context["sessions"][HQ][1]
         return (
@@ -350,6 +381,7 @@ def request_for(slot, phase, context, prior):
         "eventId": event_id, "paymentId": prior["payment_id"], "orderId": prior["order_id"],
         "amount": product["price"], "currency": "TWD", "status": outcome(slot.chain),
     }, "event_payload_mismatch")
+    # 簽章綁定當下時間戳與原事件位元組，不重新序列化本文。
     timestamp = str(int(time.time()))
     signature = hmac.new(context["key"], timestamp.encode() + b"." + raw, "sha256").hexdigest()
     return (
@@ -360,11 +392,13 @@ def request_for(slot, phase, context, prior):
 
 # 驗證讀取內容及交易回應，僅保留用於後續相依工作與稽核的識別。
 def validate_response(slot, payload, context, prior, fixture):
+    # 以原門市、商品及 chain 結果作為回應核對基準。
     operation = slot.operation
     data = payload["data"]
     user = context["sessions"][STAFF[slot.store]][0]
     store = user["storeId"]
     product = context["product"]
+    # 清單同時核對分頁、門市與唯一訂單識別，避免只有 HTTP 成功卻讀錯資料。
     if operation == "list":
         require(
             len(data) == 50
@@ -375,6 +409,7 @@ def validate_response(slot, payload, context, prior, fixture):
             and len({row["id"] for row in data}) == 50,
             "list_payload_mismatch",
         )
+    # 歷史明細須完整符合種子快照，包含付款空值及保留／釋放歷程。
     elif operation == "detail":
         require(
             data["id"] == fixture["id"]
@@ -389,6 +424,7 @@ def validate_response(slot, payload, context, prior, fixture):
             and [row["type"] for row in data["stockLedger"]] == ["reserved", "released"],
             "detail_payload_mismatch",
         )
+    # 各品項都受初始庫存約束，只有負載商品允許出現保留或扣庫差額。
     elif operation == "inventory":
         expected = context["inventory"][store]
         require(
@@ -403,6 +439,7 @@ def validate_response(slot, payload, context, prior, fixture):
             ),
             "inventory_payload_mismatch",
         )
+    # 交易回應核對身分、門市、金額與當前階段，再傳遞下一段所需識別。
     elif operation in ("create", "start"):
         require(
             positive_int(data["id"])
@@ -412,6 +449,7 @@ def validate_response(slot, payload, context, prior, fixture):
             and data["status"] == ("awaiting_payment" if operation == "create" else "processing"),
             f"{operation}_payload_mismatch",
         )
+        # 建單先保存原訂單 ID；啟動付款另外核對該訂單與待確認付款識別。
         if operation == "create":
             return {"order_id": data["id"]}
         require(
@@ -422,6 +460,7 @@ def validate_response(slot, payload, context, prior, fixture):
             "start_payment_mismatch",
         )
         return {**prior, "payment_id": data["payment"]["id"]}
+    # 付款決定必須與原交易綁定且終局符合排程，不以任意成功本文過關。
     elif operation == "decision":
         require(data == {
             "paymentId": prior["payment_id"], "orderId": prior["order_id"],
@@ -429,6 +468,7 @@ def validate_response(slot, payload, context, prior, fixture):
         }, "decision_payload_mismatch")
         return prior
     else:
+        # 回呼僅接受指定事件回覆，保存同一組訂單、付款及事件識別供測後稽核。
         require(data == {"eventId": fixture}, "callback_payload_mismatch")
         return {key: prior[key] for key in ("order_id", "payment_id")} | {"event_id": fixture}
     return {}
@@ -447,6 +487,7 @@ def request_record(slot, phase, context):
 
 # 在 worker 取得執行權後才量測實際送出；過了該時槽便留下缺口，禁止補送。
 def execute(slot, phase, context, prior, start):
+    # 先建立未送出的證據，後續錯誤仍可歸回原時槽。
     record = request_record(slot, phase, context)
 
     # 連線完成後才核對時槽，完整寫入 socket 後才將請求算作已送出。
@@ -457,6 +498,7 @@ def execute(slot, phase, context, prior, start):
         record["issue_offset_s"] = now
 
     try:
+        # 在 worker 中組好請求後才開始計算本次 HTTP 嘗試延遲。
         method, path, body, headers, fixture = request_for(slot, phase, context, prior)
         record["attempt_offset_s"] = time.monotonic() - start
         status, _, raw, finished = send_http(method, path, body, headers, issue)
@@ -465,16 +507,19 @@ def execute(slot, phase, context, prior, start):
             completion_offset_s=finished - start,
             latency_ms=(finished - start - record["attempt_offset_s"]) * 1000,
         )
+        # HTTP 狀態與本文契約分開判斷，符合狀態才解析且核對內容。
         if status != (201 if slot.operation == "create" else 200):
             record["error"] = "http_system" if status >= 500 else "http_contract"
         else:
             require(len(raw) <= 1_048_576, "oversized_response")
             record["identity"] = validate_response(slot, json.loads(raw), context, prior, fixture)
+    # 固定診斷保留原代碼，傳輸及形狀錯誤則只記類別，不寫入原始回應。
     except InvalidRun as exc:
         record["error"] = str(exc)
     except (OSError, http.client.HTTPException) as exc:
         record["error"] = f"transport_{type(exc).__name__}"
         record["completion_offset_s"] = time.monotonic() - start
+        # 連線尚未送出就失敗時不計已送出延遲，避免混淆入口負載。
         if record["issue_offset_s"] is not None:
             record["latency_ms"] = (record["completion_offset_s"] - record["attempt_offset_s"]) * 1000
     except (KeyError, ValueError, TypeError, AttributeError):
@@ -484,6 +529,7 @@ def execute(slot, phase, context, prior, start):
 
 # 讀取已提交的決定事件；查詢耗時另計，避免混入正式 HTTP 延遲。
 def prefetch(db_id, payment_ids):
+    # 事件查詢有獨立計時及診斷，不把資料庫查詢延遲算入 HTTP p95。
     started = time.monotonic()
     error = None
     events = {}
@@ -493,6 +539,7 @@ def prefetch(db_id, payment_ids):
         error = str(exc)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         error = f"event_prefetch_{type(exc).__name__}"
+    # 即使查詢失敗也回傳批次證據，讓排程依就緒狀態處理回呼缺口。
     return events, {
         "requested": len(payment_ids), "found": len(events), "error": error,
         "duration_ms": (time.monotonic() - started) * 1000,
@@ -508,12 +555,14 @@ def wait_until(deadline):
 
 # 以 UTC 微秒時間提供服務 access log 可比對的量測窗。
 def utc(timestamp=None):
+    # 未指定時間時取現在；指定時間則只轉為同一個 UTC 表示。
     value = datetime.now(timezone.utc) if timestamp is None else datetime.fromtimestamp(timestamp, timezone.utc)
     return value.isoformat(timespec="microseconds")
 
 
 # 每個時槽無論成功或缺失都保存證據，並將後續排空獨立記錄。
 def run_window(phase, context, journal, window):
+    # 先固定本窗時槽及回呼位置，批次讀取依這份排程安排。
     seconds = WINDOWS[phase]
     slots = list(schedule(seconds))
     callback_slots = {slot.chain: slot.index for slot in slots if slot.operation == "callback"}
@@ -522,6 +571,7 @@ def run_window(phase, context, journal, window):
     start = time.monotonic() + 0.1
     wall_start = time.time() + 0.1
     window.update(started_at=utc(wall_start), ended_at=utc(wall_start + seconds), elapsed=False, prefetch=[])
+    # 分開保存請求、相依階段與事件查詢，避免查詢未完成就冒充可用結果。
     records = {}
     stages = {}
     active = {}
@@ -552,6 +602,7 @@ def run_window(phase, context, journal, window):
             if drain or future.done():
                 try:
                     result = future.result()
+                # worker 未回傳正常紀錄時補上固定類別診斷，不遺漏該預定時槽。
                 except Exception as exc:
                     result = request_record(slot, phase, context)
                     result["error"] = f"worker_{type(exc).__name__}"
@@ -564,6 +615,7 @@ def run_window(phase, context, journal, window):
             for slot in slots:
                 wait_until(start + slot.offset)
                 collect()
+                # 未完成的事件查詢也佔用共同容量，防止背景讀取突破 worker 上限。
                 capacity = MAX_IN_FLIGHT - len(active) - sum(not job.done() for job in prefetches)
                 if slot.operation == "callback":
                     waiting_events.pop(slot.chain, None)
@@ -589,6 +641,7 @@ def run_window(phase, context, journal, window):
                         else:
                             prior = {**prior, "event": event}
 
+                # 每個預定入口都留下結果；只有仍在時槽且依賴齊備的操作才送往 worker。
                 if result["error"]:
                     record(result)
                 else:
@@ -605,6 +658,7 @@ def run_window(phase, context, journal, window):
                         (chain for chain in waiting_events if batch_slots[chain] <= slot.index < callback_slots[chain]),
                         key=callback_slots.__getitem__,
                     )[:10]
+                    # 依回呼期限最多取十筆共用一次查詢，再將各 chain 綁回同一 Future。
                     if ready:
                         job = workers.submit(prefetch, context["db_id"], [waiting_events.pop(chain) for chain in ready])
                         for chain in ready:
@@ -616,6 +670,7 @@ def run_window(phase, context, journal, window):
             # 等到精確的結束邊界後才進入排空，逾窗回應仍可對照測後資料。
             wait_until(start + seconds)
             window["elapsed"] = True
+        # 中斷後仍進入排空，未走到的時槽保留明確缺口。
         except KeyboardInterrupt:
             interrupted = True
         finally:
@@ -625,10 +680,12 @@ def run_window(phase, context, journal, window):
                     result = request_record(slot, phase, context)
                     result["error"] = "window_interrupted"
                     record(result)
+            # 排空也收妥查詢計時，讓已送出但逾窗完成的工作保留可追查結果。
             for job, evidence in prefetches.items():
                 window["prefetch"].append({**evidence, **job.result()[1]})
             window["drained_at"] = utc()
 
+    # 完成排空後才彙總本窗，量測窗邊界仍由原始排程時間判斷。
     window.update(measure(records.values(), seconds))
     return stages, interrupted
 
@@ -640,6 +697,7 @@ def p95(values):
 
 # 分開統計 HTTP、錯過時槽、回應內容與完整交易，避免合法的付款失敗變成系統錯誤。
 def measure(records, seconds):
+    # 以操作、門市、chain 與延遲類別分桶，讓流量、正確性及交易完成分別計算。
     operations = defaultdict(Counter)
     errors = Counter()
     by_store = Counter()
@@ -647,6 +705,7 @@ def measure(records, seconds):
     transactions = defaultdict(dict)
     latency = {"read": [], "transaction_operation": []}
     per_operation = defaultdict(list)
+    # 同一筆請求分別計入預定、實際送出、回應及有效內容，不互相替代。
     for row in records:
         operation = row["operation"]
         counts = operations[operation]
@@ -660,11 +719,13 @@ def measure(records, seconds):
             counts[f"http_{row['http_status']}"] += 1
         if row["error"]:
             errors[row["error"]] += 1
+        # 讀取與交易操作延遲各自統計，並保留每個入口的 p95 樣本。
         if row["latency_ms"] is not None:
             latency["read" if operation in READS else "transaction_operation"].append(row["latency_ms"])
             per_operation[operation].append(row["latency_ms"])
         if row["issue_offset_s"] is not None:
             issued_by_store[f"{row['store_id']}:{operation}"] += 1
+        # 有效回應才計入成功門市配比；chain 仍保存失敗階段供完整性判斷。
         if row["identity"] is not None:
             by_store[f"{row['store_id']}:{operation}"] += 1
         if row["chain"] is not None:
@@ -692,6 +753,7 @@ def measure(records, seconds):
             "event_not_ready", "window_interrupted",
         ) and not kind.startswith("transport_")
     )
+    # 回傳各項原始計數與獨立門檻輸入，不將未送出工作誤算成 HTTP 系統錯誤。
     return {
         "scheduled": sum(row["scheduled"] for row in operations.values()),
         "issued": issued,
@@ -718,6 +780,7 @@ def snapshot(db_id, cutoff):
         db_id, APP_DB, "app_audit", (ROOT / "bin/load-orders-audit.sql").read_text(encoding="utf-8"),
         cutoff=cutoff,
     )
+    # 模擬服務另查原付款、事件雜湊及派送佇列，供應用端資料交叉核對。
     mock = sql(db_id, MOCK_DB, "mock_audit", """
         SELECT json_build_object(
             'payments', COALESCE((SELECT json_agg(p ORDER BY payment_id) FROM payments AS p), '[]'),
@@ -770,6 +833,7 @@ def setup_fixture(context):
         ),
         "historical_orders_mismatch",
     )
+    # 以歷史訂單最大 ID 劃分負載新單，再核對兩庫、庫存及商品初始值。
     cutoff = rows[-1]["id"]
     app, mock = snapshot(db_id, cutoff)
     product = sql(db_id, APP_DB, "product_readback", "SELECT row_to_json(p) FROM products p WHERE name = '濾掛咖啡';")
@@ -781,6 +845,7 @@ def setup_fixture(context):
         and product["price"] == 45,
         "fixture_readback_mismatch",
     )
+    # 保留各店各品項的實存量，後續回應及最終守恆均沿用此基準。
     inventory = {
         store: {row["product_id"]: row["on_hand"] for row in app["inventory"] if row["store_id"] == store}
         for store in historical
@@ -789,11 +854,13 @@ def setup_fixture(context):
         [inventory[user["storeId"]].get(product["id"]) for user in stores] == [1000, 1100],
         "load_inventory_mismatch",
     )
+    # 只在所有播種讀回檢查通過後公布本次 fixture 基準。
     context.update(product=product, historical=historical, cutoff=cutoff, initial_app=app, inventory=inventory)
 
 
 # 每個預定操作鍵都需對應唯一訂單，即使 HTTP 回應遺失也能定位已提交的交易。
 def check_persistence(context, results, app, mock):
+    # 先按操作鍵與交易識別建立兩端索引，後續逐鏈核對而不靠 HTTP 成功數推測持久化。
     product = context["product"]
     by_key = {row["operation_key"]: row for row in app["orders"]}
     intents = {row["order_id"]: row for row in app["intents"]}
@@ -822,6 +889,7 @@ def check_persistence(context, results, app, mock):
             binding = {"order_id": order_id, "payment_id": payment_id, "amount": product["price"], "currency": "TWD"}
             expected_ledger = [[product["id"], 1, kind] for kind in
                                (("reserved", "deducted", "released") if terminal == "paid" else ("reserved", "released"))]
+            # 逐鏈分別核對訂單、付款意圖、模擬付款、事件原文綁定及通知收據。
             checks = {
                 "order": order and all(order.get(k) == v for k, v in {
                     "store": store, "actor": actor["id"], "status": terminal, "total": product["price"],
@@ -846,12 +914,18 @@ def check_persistence(context, results, app, mock):
 
             # 已收到的 HTTP 識別也要與測後資料相符，不能由資料庫結果掩蓋回應錯誤。
             for stage in WRITES:
-                response = results.get(phase, {}).get((chain, stage), {}).get("identity")
+                response = (
+                    results
+                    .get(phase, {})
+                    .get((chain, stage), {})
+                    .get("identity")
+                )
                 if response is not None:
                     checks[f"{stage}_identity"] = all(
                         {"order_id": order_id, "payment_id": payment_id, "event_id": event_id}[k] == v
                         for k, v in response.items()
                     )
+            # 只將有實際識別的資料標為已見，讓後續反查找出多餘或缺漏紀錄。
             for kind, value in (("orders", order_id), ("intents", order_id), ("payments", payment_id),
                                 ("events", event_id), ("receipts", event_id)):
                 if value is not None:
@@ -871,6 +945,7 @@ def check_persistence(context, results, app, mock):
     ):
         counts = Counter(row[identity] for row in rows)
         unexpected[kind] = [key for key, count in counts.items() if key not in seen[kind] or count != 1]
+    # 庫存期望值來自預定已付款數，失敗付款與未負載品項不得被扣實存。
     stock = {(row["store_id"], row["product_id"]): row["on_hand"] for row in app["inventory"]}
     inventory = []
     for store, items in context["inventory"].items():
@@ -878,6 +953,7 @@ def check_persistence(context, results, app, mock):
             expected = before - (expected_paid[store] if item == product["id"] else 0)
             inventory.append({"store_id": store, "product_id": item, "before": before,
                               "expected_after": expected, "observed_after": stock.get((store, item))})
+    # 最後同時檢查完整鏈、未預期資料、歷史不變、庫存與未解決工作。
     checks = {
         "all_expected_chains": all(not chain["errors"] for chain in chains),
         "no_unexpected_rows": not any(unexpected.values()),
@@ -902,6 +978,7 @@ def check_persistence(context, results, app, mock):
 
 # 流量與門檻一併判斷，交易完整數、兩店配比或測後資料缺一就無法通過。
 def qualification(windows, audit, stores):
+    # 由固定量測規格建立入口與兩店終局配比，缺少欄位不以零值當作通過。
     warmup, formal = (windows.get(phase, {}) for phase in WINDOWS)
     targets = {"list": 1800, "detail": 1200, "inventory": 600, **dict.fromkeys(WRITES, 600)}
     expected_transactions = {f"{store}:{state}": count for store in stores
@@ -909,9 +986,14 @@ def qualification(windows, audit, stores):
     measured = formal.get("operations", {})
     latency = formal.get("p95_ms", {})
     errors = formal.get("unexpected_error_rate")
+    # 流量、延遲、錯誤、回應正確性與持久化各自回報，全部成立才具資格。
     return {
         "warmup": warmup.get("elapsed") is True and warmup.get("issued") == 1200,
-        "formal": formal.get("elapsed") is True and formal.get("scheduled") == 6000 and formal.get("issued") == 6000,
+        "formal": (
+            formal.get("elapsed") is True
+            and formal.get("scheduled") == 6000
+            and formal.get("issued") == 6000
+        ),
         "request_mix": {kind: row["issued"] for kind, row in measured.items()} == targets,
         "request_store_balance": formal.get("issued_by_store") == {
             f"{store}:{kind}": count // 2 for store in stores for kind, count in targets.items()
@@ -929,6 +1011,7 @@ def qualification(windows, audit, stores):
 
 # 原子更新摘要；程序中途停止時，已完成階段的摘要仍保留。
 def write_json(path, data):
+    # 先以排他建立暫存檔寫完完整 JSON，再替換既有摘要。
     temp = path.with_suffix(".tmp")
     with temp.open("x", encoding="utf-8") as output:
         json.dump(data, output, ensure_ascii=False, indent=2)
@@ -945,6 +1028,7 @@ def stop_run(_signum, _frame):
 
 # 真實執行前先取得專用目錄的獨占證據位置，並拒絕重用本次識別。
 def run(project, local, db_id, app_id):
+    # 先限制專案與精確容器 ID 的形狀，避免將任意輸入傳入後續環境操作。
     require(
         bool(re.fullmatch(r"store-ordering-load-[0-9a-f]{12}", project))
         and bool(re.fullmatch(r"[0-9a-f]{64}", db_id))
@@ -952,16 +1036,23 @@ def run(project, local, db_id, app_id):
         and db_id != app_id,
         "invalid_load_project_or_container_ids",
     )
+    # 負載目錄必須位於本 checkout 的專用路徑，且是本使用者的私有真目錄。
     expected = ROOT / ".local" / project.removeprefix("store-ordering-")
     local = local.absolute()
     require(
-        Path.cwd() == ROOT and local == expected and not expected.parent.is_symlink()
+        Path.cwd() == ROOT
+        and local == expected
+        and not expected.parent.is_symlink()
         and not expected.is_symlink(),
         "invalid_load_directory",
     )
     info = local.stat()
-    require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.getuid(),
-            "invalid_load_directory_permissions")
+    require(
+        stat.S_ISDIR(info.st_mode)
+        and stat.S_IMODE(info.st_mode) == 0o700
+        and info.st_uid == os.getuid(),
+        "invalid_load_directory_permissions")
+    # 以新目錄建立本次量測證據；初始摘要明列需另外蒐證的主機及內部 HTTP 項目。
     evidence = local / "benchmark"
     evidence.mkdir(mode=0o700)
     summary_path = evidence / "summary.json"
@@ -983,6 +1074,7 @@ def run(project, local, db_id, app_id):
         "mock_sender_queue_poll_measured": False,
     }
     write_json(summary_path, summary)
+    # 各階段共用同一組目標識別與已核對基準；尚未完成時保留空稽核結果。
     context = {"project": project, "db_id": db_id}
     outcomes = {}
     audit = {}
@@ -990,9 +1082,15 @@ def run(project, local, db_id, app_id):
     interrupted = False
     try:
         # 建立可重現來源識別與專案核對後，才啟動登入及種子操作。
-        commit = subprocess.run(
-            ["git", "rev-parse", "HEAD"], check=True, capture_output=True, timeout=5,
-        ).stdout.decode().strip()
+        commit = (
+            subprocess
+            .run(
+                ["git", "rev-parse", "HEAD"], check=True, capture_output=True, timeout=5,
+            )
+            .stdout
+            .decode()
+            .strip()
+        )
         summary["git_head"] = commit
         summary["source_sha256"] = {
             name: hashlib.sha256((ROOT / "bin" / name).read_bytes()).hexdigest()
@@ -1000,6 +1098,7 @@ def run(project, local, db_id, app_id):
         }
         cookie, key = verify_target(project, local, db_id, app_id)
         context.update(key=key, sessions=authenticate(local, cookie))
+        # 會話核對成功後記錄門市，先保存 fixture 階段再進行播種。
         stores = [context["sessions"][email][0]["storeId"] for email in STAFF]
         summary["stage"] = "fixture"
         write_json(summary_path, summary)
@@ -1016,6 +1115,7 @@ def run(project, local, db_id, app_id):
                 write_json(summary_path, summary)
                 if interrupted:
                     break
+    # 中斷及固定錯誤都轉成未完成結果，仍繼續可行的測後資料核對。
     except KeyboardInterrupt:
         interrupted = True
     except InvalidRun as exc:
@@ -1045,9 +1145,15 @@ def run(project, local, db_id, app_id):
 
     # 最後一道檢查包含量測與持久化；未完成或中止必須傳回非零狀態。
     checks = qualification(summary["windows"], audit, stores)
-    passed = all(checks.values()) and not interrupted and "failure" not in summary and "audit_failure" not in summary
+    passed = (
+        all(checks.values())
+        and not interrupted
+        and "failure" not in summary
+        and "audit_failure" not in summary
+    )
     summary.update(status="passed" if passed else "failed", checks=checks, interrupted=interrupted, finished_at=utc())
     write_json(summary_path, summary)
+    # 輸出只連到本機摘要，並明示本工具未量測的其他效能證據。
     print(f"負載量測及資料核對{'通過' if passed else '失敗或未完成'}，結果見 {summary_path.relative_to(ROOT)}")
     print("實際內部 HTTP、容器配額與資源用量、主機背景負載及執行環境版本需另行蒐證。")
     return 0 if passed else 1
@@ -1058,6 +1164,7 @@ def self_test_prefetch():
     from io import StringIO
     from unittest.mock import Mock, patch
 
+    # 以記憶體 journal 與合成門市建立排程替身，不連線服務。
     now = 0.0
     window = {}
     journal = StringIO()
@@ -1072,6 +1179,7 @@ def self_test_prefetch():
 
     # 保留 worker 的完成延遲，讓排程依 Future 就緒與否判斷相依操作。
     def submit(function, *args):
+        # HTTP 替身保留決定操作的指定延遲，回呼須接到預期原事件。
         if function is execute:
             slot, phase, ctx, prior, start = args
             result = request_record(slot, phase, ctx)
@@ -1083,6 +1191,7 @@ def self_test_prefetch():
                           http_status=201 if slot.operation == "create" else 200,
                           latency_ms=delay * 1000, identity=identity)
         else:
+            # 事件讀取替身讓其中一批逾期，驗證排程不為等待它而阻塞。
             assert function is prefetch
             ids = args[1]
             delay = 2.0 if ids == ["payment-19"] else 0.2
@@ -1101,6 +1210,7 @@ def self_test_prefetch():
         def is_ready():
             return now >= ready_at
 
+        # Future 的 done 與 result 各自依假時鐘判斷，保留正式排程所用介面。
         future = Mock()
         future.done.side_effect = is_ready
         future.result.side_effect = result_when_ready
@@ -1109,6 +1219,7 @@ def self_test_prefetch():
     # 只替換 worker 和時間邊界，照常產出請求證據及統計。
     with (
         patch.dict(WINDOWS, formal=10),
+        # 這個短回呼只讀同一假時鐘，讓排程與 Future 的就緒判斷共用時間基準。
         patch.object(time, "monotonic", side_effect=lambda: now),
         patch.object(time, "sleep", side_effect=advance),
         patch(f"{__name__}.ThreadPoolExecutor") as pool,
@@ -1116,6 +1227,7 @@ def self_test_prefetch():
         pool.return_value.__enter__.return_value.submit.side_effect = submit
         stages, interrupted = run_window("formal", context, journal, window)
 
+    # 核對晚到事件分別補查成功與錯過回呼，並保留全部兩百個時槽。
     assert not interrupted and window["elapsed"]
     assert window["issued"] == 199 and window["complete_transactions"] == 19
     assert stages[9, "callback"]["error"] is None
@@ -1144,6 +1256,7 @@ def self_test():
         for signum, handler in previous.items():
             signal.signal(signum, handler)
 
+    # 接著驗證非同步事件補查的真排程邏輯，仍只使用替身 worker。
     self_test_prefetch()
 
     # 驗證回呼請求使用 Laravel 掛載後的 API 路徑，並保留事件原文。
@@ -1187,6 +1300,7 @@ def self_test():
         assert failed["error"] == "transport_ConnectionRefusedError"
         connection.request.assert_not_called()
 
+    # 逐窗核對序號、操作配額、兩店配比及四段相依時距。
     for phase, seconds in WINDOWS.items():
         slots = list(schedule(seconds))
         assert [slot.index for slot in slots] == list(range(seconds * RPS)), phase
@@ -1201,6 +1315,7 @@ def self_test():
             (0, "paid"): seconds * 4 // 5, (1, "paid"): seconds * 4 // 5,
             (0, "failed"): seconds // 5, (1, "failed"): seconds // 5,
         }
+        # 同一 chain 的下一寫入階段必須保有既定時距，不因穿插讀取而錯接。
         write_slots = [slot for slot in slots if slot.chain is not None]
         for first, second in zip(write_slots, write_slots[20:]):
             if first.operation != "callback":
@@ -1218,22 +1333,26 @@ def self_test():
     audit = {"passed": True}
     formal = {"elapsed": True, **measure(rows, 300)}
     assert all(qualification({"warmup": warm, "formal": formal}, audit, [1, 2]).values())
+    # 分別使錯誤率與延遲超過門檻，確認完整流量也不能掩蓋失敗。
     formal["unexpected_error_rate"] = 0.01
     assert not qualification({"warmup": warm, "formal": formal}, audit, [1, 2])["unexpected_error_rate"]
     formal["p95_ms"]["transaction_operation"] = 1000.1
     assert not qualification({"warmup": warm, "formal": formal}, audit, [1, 2])["transaction_operation_p95"]
+    # 再移除一筆回呼送出，核對少送、交易未完成與 HTTP 錯誤各自的計數。
     callback = next(row for row in rows if row["operation"] == "callback")
     callback.update(issue_offset_s=None, completion_offset_s=None, http_status=None, latency_ms=None,
                     identity=None, error="prerequisite_incomplete")
     measured = measure(rows, 300)
     assert measured["issued"] == 5999 and measured["complete_transactions"] == 599
     assert measured["not_issued"] == 1 and measured["unexpected_http_or_transport_errors"] == 0
+    # 以固定樣本確認最近名次 p95 的邊界，不依賴實機延遲。
     assert p95(list(range(1, 21))) == 19
     print("負載配額、交易相依與失敗門檻自我測試通過")
 
 
 # 僅由 bin/local 提供已核對目標；自我測試不需要任何運行中的服務。
 def main():
+    # 先解析自測或完整目標參數，拒絕缺少 bin/local 所供識別的負載操作。
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("project", nargs="?")
@@ -1241,16 +1360,19 @@ def main():
     parser.add_argument("db_id", nargs="?")
     parser.add_argument("app_id", nargs="?")
     args = parser.parse_args()
+    # 自測先行返回，避免進入私有目錄及停止訊號設定。
     if args.self_test:
         self_test()
         return 0
     if not all((args.project, args.local_dir, args.db_id, args.app_id)):
         parser.error("請透過 bin/local load-<12 位小寫十六進位識別> benchmark 執行")
+    # 正式執行前限制新檔權限，並讓停止訊號沿既有排空流程收尾。
     os.umask(0o077)
     signal.signal(signal.SIGTERM, stop_run)
     signal.signal(signal.SIGHUP, stop_run)
     try:
         return run(args.project, Path(args.local_dir), args.db_id, args.app_id)
+    # CLI 僅顯示固定診斷或例外類別，不輸出憑證或外部回應。
     except InvalidRun as exc:
         print(f"無法開始效能驗收（{exc}）", file=sys.stderr)
     except (OSError, KeyboardInterrupt) as exc:

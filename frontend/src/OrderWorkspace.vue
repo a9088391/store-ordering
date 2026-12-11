@@ -35,6 +35,7 @@ const {
   selectedOrder, detail, detailError, cancelling, paymentAction, shipmentAction, cancelFeedback, paymentFeedback, shipmentFeedback, checkoutRetryAvailable,
   viewOrder, leaveDetail, acceptCreated, readDetail, requestCancel, requestPayment, requestShipment,
 } = useOrderDetail(scope, focusDetail, submitCheckout)
+// 商品頁可見性由目前頁面推導，讓目錄查詢隨使用者所在頁面啟停。
 const catalogActive = computed(() => page.value === 'create')
 const {
   catalog: { data: catalog, failed: catalogError, page: productPage, lastPage: productLastPage, refresh: refreshCatalog },
@@ -56,6 +57,7 @@ onMounted(() => {
 
 // 使用原生 POST 表單前往已驗證的 Stage 網址；欄位只作文字值，避免 HTML 注入。
 function submitCheckout(checkout: EcpayCheckout): void {
+  // 建立只含已驗證 action 與 method 的隱藏原生表單。
   const form = document.createElement('form')
   form.method = checkout.method
   form.action = checkout.action
@@ -68,6 +70,7 @@ function submitCheckout(checkout: EcpayCheckout): void {
     input.value = value
     form.append(input)
   }
+  // 欄位組妥後才掛載及提交，提交後移除暫用 DOM。
   document.body.append(form)
   HTMLFormElement.prototype.submit.call(form)
   form.remove()
@@ -104,6 +107,7 @@ function stockChanged(): void {
 
 // 讀取選到的既有訂單，建立草稿回饋仍留在建立頁。
 function openOrder(id: number): void {
+  // 寫入期間保留原詳情；可導覽時才交由詳情擁有者讀取所選單號。
   if (writeBusy.value) return
   viewOrder(id)
   page.value = 'detail'
@@ -124,6 +128,7 @@ function returnToList(): void {
 
 // 取消只捨棄尚未送出的品項；不移除原本的待確認操作。
 function cancelCreate(): void {
+  // 只清掉尚未送出的草稿，已保存的待確認本文仍須以原內容恢復。
   if (writeBusy.value) return
   if (!pendingOrder.value) {
     lines.value = []
@@ -136,6 +141,7 @@ function cancelCreate(): void {
 
 // 庫存與列表操作後的重試是唯讀，不再次執行付款或取消。
 function retryDetail(): void {
+  // 目前單號仍有效且沒有寫入時，才重讀詳情並恢復標題焦點。
   const id = selectedOrder.value
   if (writeBusy.value || id === null) return
   void readDetail(id, true)
@@ -144,6 +150,7 @@ function retryDetail(): void {
 
 // 操作使原按鈕消失時，將焦點留在同一張訂單的標題。
 async function focusDetail(id: number): Promise<void> {
+  // 等 Vue 完成 DOM 更新，再核對工作區、頁面及訂單是否仍屬於這次焦點操作。
   await nextTick()
   if (
     !lifetime.signal.aborted

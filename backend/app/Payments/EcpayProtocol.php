@@ -12,6 +12,7 @@ final class EcpayProtocol
     // 依官方 RFC 1866、轉換表及大小寫規則簽章；不使用 JSON 或二次編碼欄位。
     public static function mac(array $fields, string $key, string $iv): string
     {
+        // 先排除既有檢查碼並依欄名排序，確保建立與驗證使用同一簽章輸入。
         unset($fields['CheckMacValue']);
         uksort($fields, 'strcasecmp');
         $pairs = [];
@@ -72,6 +73,7 @@ final class EcpayProtocol
     // Stage 功能須明確啟用且設定完整；回呼不能指向其他 API 或以使用者輸入取代。
     public static function requireConfigured(): void
     {
+        // 把回呼網址拆成結構後核對固定機器入口，避免額外網址部分改變目的地。
         $returnUrl = (string) config('services.ecpay.return_url');
         $url = parse_url($returnUrl);
         abort_unless(

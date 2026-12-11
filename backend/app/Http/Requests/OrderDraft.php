@@ -12,6 +12,7 @@ final readonly class OrderDraft
 {
     public const int MAX_SAFE_INTEGER = 9007199254740991;
 
+    // 保存已驗證的草稿與收件快照，讓計價及重送比較不依賴框架輸入轉型。
     /** @param array<int, int> $items 依商品識別排序的訂購數量，用於比對操作鍵重送。 */
     private function __construct(
         public int $storeId,
@@ -32,8 +33,17 @@ final readonly class OrderDraft
         if (
             !$body instanceof stdClass
             || count(get_object_vars($body)) !== 3
-            || (!$customer && !self::isPositiveSafeInteger($body->storeId ?? null))
-            || ($customer && (property_exists($body, 'storeId') || !self::validRecipient($body->recipient ?? null)))
+            || (
+                !$customer
+                && !self::isPositiveSafeInteger($body->storeId ?? null)
+            )
+            || (
+                $customer
+                && (
+                    property_exists($body, 'storeId')
+                    || !self::validRecipient($body->recipient ?? null)
+                )
+            )
             || !is_string($body->operationKey ?? null)
             || $body->operationKey === ''
             || !is_array($body->items ?? null)
@@ -60,7 +70,11 @@ final readonly class OrderDraft
         ksort($items, SORT_NUMERIC);
 
         // 固定出貨點只由伺服器查得，不賦予顧客任何門市範圍權限。
-        $storeId = $customer ? DB::table('stores')->where('name', '台北門市')->value('id') : $body->storeId;
+        $storeId = $customer
+            ? DB::table('stores')
+                ->where('name', '台北門市')
+                ->value('id')
+            : $body->storeId;
         abort_if($storeId === null, 404);
 
         return new self(

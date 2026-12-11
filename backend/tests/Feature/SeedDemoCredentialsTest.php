@@ -12,6 +12,7 @@ final class SeedDemoCredentialsTest extends TestCase
     // 透過真正命令核對憑證驗證與環境保護，不讓 PHPUnit 資料庫被示範播種。
     public function testAccountModesKeepStrictCredentialAndDatabaseGuards(): void
     {
+        // 只用本次測試的暫存檔保存合成憑證，finally 清理以免殘留帳號檔。
         $path = tempnam(sys_get_temp_dir(), 'store-ordering-accounts-');
         self::assertNotFalse($path);
         $accounts = [
@@ -40,12 +41,12 @@ final class SeedDemoCredentialsTest extends TestCase
             // 缺帳號、多帳號、錯型別、空密碼與 bcrypt 長度越界都不能被較寬鬆模式放行。
             foreach (
                 [
-                array_slice($accounts, 0, 4, true),
-                ['unexpected@example.test' => 'synthetic'] + $accounts,
-                ['customer1@example.test' => null] + $accounts,
-                ['customer1@example.test' => ''] + $accounts,
-                ['customer1@example.test' => str_repeat('a', 73)] + $accounts,
-                ['customer1@example.test' => "a\0b"] + $accounts,
+                    array_slice($accounts, 0, 4, true),
+                    ['unexpected@example.test' => 'synthetic'] + $accounts,
+                    ['customer1@example.test' => null] + $accounts,
+                    ['customer1@example.test' => ''] + $accounts,
+                    ['customer1@example.test' => str_repeat('a', 73)] + $accounts,
+                    ['customer1@example.test' => "a\0b"] + $accounts,
                 ] as $invalid
             ) {
                 $this->writeFixture($path, $invalid);
@@ -67,6 +68,7 @@ final class SeedDemoCredentialsTest extends TestCase
             }
             symlink($path, $path . '.link');
             $this->assertGuard($path . '.link', [], '初始帳號檔必須是包含完整有效憑證的 0600 JSON 檔案。');
+        // 不論拒絕斷言是否成功，都清除本次普通檔與測試連結。
         } finally {
             unlink($path);
             if (is_link($path . '.link')) {

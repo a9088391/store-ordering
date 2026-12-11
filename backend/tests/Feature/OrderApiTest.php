@@ -21,6 +21,7 @@ final class OrderApiTest extends TestCase
     // 從無登入的通知入口完成交易，再重送同一事件確認歷程及庫存只異動一次。
     public function testSignedPaymentNotificationSettlesOnceWithoutSession(): void
     {
+        // 經公開開單及付款入口保存原綁定，再簽署固定事件以測試無 session 的通知。
         $this->insertFixture();
         $binding = $this->startPendingPayment('signed-notification');
         $orderId = $binding['orderId'];
@@ -30,8 +31,15 @@ final class OrderApiTest extends TestCase
         // 通知無瀏覽器會話，連送兩次後再透過授權的訂單及庫存端點讀回結果。
         $this->app['auth']->forgetGuards();
         $expected = ['data' => ['eventId' => $event['eventId']]];
-        $this->postSignedNotification($body)->assertOk()->assertExactJson($expected)->assertHeaderMissing('Set-Cookie');
-        $this->postSignedNotification($body)->assertOk()->assertExactJson($expected);
+        $this
+            ->postSignedNotification($body)
+            ->assertOk()
+            ->assertExactJson($expected)
+            ->assertHeaderMissing('Set-Cookie');
+        $this
+            ->postSignedNotification($body)
+            ->assertOk()
+            ->assertExactJson($expected);
         $this->authenticate(2);
         $detail = $this
             ->getJson("/api/orders/$orderId")
@@ -55,12 +63,16 @@ final class OrderApiTest extends TestCase
     // 驗簽優先於 JSON 驗證；有簽章但格式或數值不合法的通知也不能更改付款。
     public function testNotificationsRejectInvalidAuthenticationAndFieldsWithoutBusinessEffects(): void
     {
+        // 取得處理中原單與詳情基準，再固定傳送時間以分離驗簽及欄位拒絕原因。
         $this->insertFixture();
         $binding = $this->startPendingPayment('notification-invalid');
         $event = ['eventId' => (string) Str::uuid(), 'status' => 'paid'] + $binding;
         $body = json_encode($event, JSON_THROW_ON_ERROR);
         $orderId = $binding['orderId'];
-        $before = $this->getJson("/api/orders/$orderId")->assertOk()->json();
+        $before = $this
+            ->getJson("/api/orders/$orderId")
+            ->assertOk()
+            ->json();
         $time = now()->startOfSecond();
         $this->travelTo($time);
 
@@ -96,19 +108,30 @@ final class OrderApiTest extends TestCase
             $raw = json_encode($payload, JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
             $this->postSignedNotification($raw)->assertUnprocessable();
         }
-        $this->getJson("/api/orders/$orderId")->assertOk()->assertExactJson($before);
+        $this
+            ->getJson("/api/orders/$orderId")
+            ->assertOk()
+            ->assertExactJson($before);
         $this->assertDatabaseCount('payment_anomalies', 0);
     }
 
     // 有效簽章不得讓後面的合法金額遮蔽重複欄位中的非法金額。
     public function testSignedNotificationWithDuplicateAmountKeepsPaymentPending(): void
     {
+        // 先保存處理中詳情及可售量，讓重複 JSON 欄位的拒絕能核對完整業務狀態。
         $this->insertFixture();
         $binding = $this->startPendingPayment('notification-duplicate-amount');
         $path = '/api/orders/' . $binding['orderId'];
         $inventoryPath = '/api/stores/1/inventory';
-        $before = $this->getJson($path)->assertOk()->assertJsonPath('data.status', 'processing')->json();
-        $stock = $this->getJson($inventoryPath)->assertOk()->json();
+        $before = $this
+            ->getJson($path)
+            ->assertOk()
+            ->assertJsonPath('data.status', 'processing')
+            ->json();
+        $stock = $this
+            ->getJson($inventoryPath)
+            ->assertOk()
+            ->json();
 
         // 直接拼入錯誤型別或錯誤金額，保留同名鍵及其 JSON 跳脫寫法。
         foreach (['"amount":"90"', '"\u0061mount":91'] as $firstAmount) {
@@ -122,13 +145,20 @@ final class OrderApiTest extends TestCase
         }
 
         // 收件拒絕後仍維持處理中，訂單詳情與庫存可讀回原狀。
-        $this->getJson($path)->assertOk()->assertExactJson($before);
-        $this->getJson($inventoryPath)->assertOk()->assertExactJson($stock);
+        $this
+            ->getJson($path)
+            ->assertOk()
+            ->assertExactJson($before);
+        $this
+            ->getJson($inventoryPath)
+            ->assertOk()
+            ->assertExactJson($stock);
     }
 
     // 跳脫鍵名仍可用於有效通知，但事件識別重複時不能領取任何收件鍵。
     public function testSignedNotificationRequiresOneUnambiguousEventId(): void
     {
+        // 建立原付款及兩個事件識別，對照跳脫鍵名與重複事件欄位的去重邊界。
         $this->insertFixture();
         $binding = $this->startPendingPayment('notification-unambiguous-id');
         $path = '/api/orders/' . $binding['orderId'];
@@ -150,17 +180,30 @@ final class OrderApiTest extends TestCase
         $ambiguous = '{"eventId":"' . $otherId . '",' . substr($valid, 1);
         $this->postSignedNotification($ambiguous)->assertUnprocessable();
         $this->assertDatabaseCount('payment_notification_receipts', 0);
-        $this->getJson($path)->assertOk()->assertJsonPath('data.status', 'processing');
+        $this
+            ->getJson($path)
+            ->assertOk()
+            ->assertJsonPath('data.status', 'processing');
 
         // 確認合法原文可用同一事件完成付款，再測試帶有誤導性巢狀鍵的異內容重送。
         $expected = ['data' => ['eventId' => $eventId]];
-        $this->postSignedNotification($valid)->assertOk()->assertExactJson($expected);
-        $settled = $this->getJson($path)->assertOk()->assertJsonPath('data.status', 'paid')->json('data');
+        $this
+            ->postSignedNotification($valid)
+            ->assertOk()
+            ->assertExactJson($expected);
+        $settled = $this
+            ->getJson($path)
+            ->assertOk()
+            ->assertJsonPath('data.status', 'paid')
+            ->json('data');
         $nestedAmount = '"amount":{"eventId":"inner","note":"x: } ] \"eventId\": y"}';
         $conflict = '{' . $nestedAmount . ',' . substr($valid, 1);
         $this->postSignedNotification($conflict)->assertConflict();
         $this->postSignedNotification($conflict)->assertConflict();
-        $this->postSignedNotification($valid)->assertOk()->assertExactJson($expected);
+        $this
+            ->postSignedNotification($valid)
+            ->assertOk()
+            ->assertExactJson($expected);
 
         // 保留一次異常及原終局，巢狀內容不能讓收件結果或既有異動被覆寫。
         $this
@@ -176,6 +219,7 @@ final class OrderApiTest extends TestCase
     // 異常只能歸給真實綁定的付款；衝突本文、錯誤綁定和相反終局不改變庫存及歷程。
     public function testConflictingNotificationsKeepTheOriginalBindingAndDisposition(): void
     {
+        // 建立兩店各自的原付款並保存詳情，讓錯綁定異常只能歸屬可信原單。
         $this->insertFixture();
         $binding = $this->startPendingPayment('notification-conflict');
         $other = $this->startPendingPayment('notification-unrelated', storeId: 2);
@@ -184,8 +228,14 @@ final class OrderApiTest extends TestCase
         $otherId = $other['orderId'];
         $path = "/api/orders/$orderId";
         $otherPath = "/api/orders/$otherId";
-        $pending = $this->getJson($path)->assertOk()->json('data');
-        $untouched = $this->getJson($otherPath)->assertOk()->json();
+        $pending = $this
+            ->getJson($path)
+            ->assertOk()
+            ->json('data');
+        $untouched = $this
+            ->getJson($otherPath)
+            ->assertOk()
+            ->json();
 
         // 金額、幣別及訂單不符各留下原因，幣別字串中的冒號和括號不影響欄位解析。
         $invalid = [
@@ -248,7 +298,10 @@ final class OrderApiTest extends TestCase
             array_column($settled->json('data.history'), 'status'),
         );
         self::assertSame(['reserved', 'released'], array_column($settled->json('data.stockLedger'), 'type'));
-        $this->getJson($otherPath)->assertOk()->assertExactJson($untouched);
+        $this
+            ->getJson($otherPath)
+            ->assertOk()
+            ->assertExactJson($untouched);
         $this
             ->getJson('/api/stores/1/inventory')
             ->assertOk()
@@ -259,6 +312,7 @@ final class OrderApiTest extends TestCase
     // 總部可代理派送，只有收到相符的持久化回覆才向前端確認已排入。
     public function testHeadquartersDispatchAuthorizesAndValidatesTheRemoteAcceptance(): void
     {
+        // 固定付款與事件識別並安排遠端回應序列，逐步核對角色及接受回覆。
         $this->insertFixture();
         $paymentId = (string) Str::uuid();
         $eventId = (string) Str::uuid();
@@ -290,13 +344,17 @@ final class OrderApiTest extends TestCase
         Http::assertNothingSent();
 
         // 保留遠端衝突及查無回應；對不相符模式或 HTTP 狀態回報服務錯誤。
-        $this->postJson($path, ['mode' => 'delayed'])->assertAccepted()->assertExactJson($accepted);
+        $this
+            ->postJson($path, ['mode' => 'delayed'])
+            ->assertAccepted()
+            ->assertExactJson($accepted);
         $this->postJson($path, ['mode' => 'immediate'])->assertConflict();
         $this->postJson($path, ['mode' => 'immediate'])->assertNotFound();
         $this->postJson($path, ['mode' => 'immediate'])->assertServiceUnavailable();
         $this->postJson($path, ['mode' => 'delayed'])->assertServiceUnavailable();
 
         // 驗證實際外呼只攜帶核對後的欄位。
+        // 只接受送往原付款派送入口的合法模式，避免轉送未驗證欄位。
         Http::assertSent(static fn (Request $request): bool => $request->method() === 'POST'
             && $request->url() === $url
             && $request->data() === ['mode' => 'delayed']);
@@ -305,6 +363,7 @@ final class OrderApiTest extends TestCase
     // 首次付款必須先保存固定識別與待辦，再由 HTTP 取得模擬金流的待處理結果。
     public function testPaymentStartRecordsIntentBeforeCallingMockPayment(): void
     {
+        // 先由店員建立待付款原單，再於 HTTP fake 邊界核對已持久化的付款意圖。
         $this->insertFixture();
         $this->authenticate(2);
         $orderId = $this
@@ -318,8 +377,16 @@ final class OrderApiTest extends TestCase
             self::assertSame($fixtureTransactionLevel, DB::transactionLevel());
             self::assertSame('POST', $request->method());
             self::assertSame('http://mock-payment:8000/api/payments', $request->url());
-            self::assertSame('processing', DB::table('orders')->where('id', $orderId)->value('status'));
-            $intent = DB::table('payment_intents')->where('order_id', $orderId)->first();
+            self::assertSame(
+                'processing',
+                DB::table('orders')
+                    ->where('id', $orderId)
+                    ->value('status')
+            );
+            // 在外呼邊界讀回原意圖，核對待辦與送出的不可變綁定已一起建立。
+            $intent = DB::table('payment_intents')
+                ->where('order_id', $orderId)
+                ->first();
             self::assertNotNull($intent);
             self::assertTrue($intent->create_pending);
             self::assertSame([
@@ -345,6 +412,7 @@ final class OrderApiTest extends TestCase
     // 恰好到期時付款不得外呼或留下意圖，已到期保留仍須完整釋放。
     public function testPaymentCannotStartAtExactDeadline(): void
     {
+        // 固定建單牆鐘並禁止實際外呼，讓恰好到期的付款拒絕可重現。
         $this->insertFixture();
         $this->authenticate(2);
         Http::fake();
@@ -380,6 +448,7 @@ final class OrderApiTest extends TestCase
     // 請求及回應接連遺失時保持原庫存，人工查詢須用同一識別找回並完成付款。
     public function testUnknownPaymentRecoversWithSamePayloadAndDeductsOnce(): void
     {
+        // 建立多品項原單，讓後續未知付款的保留及一次性扣貨能逐品項核對。
         $this->insertFixture();
         $this->authenticate(2);
         $orderId = $this
@@ -436,8 +505,14 @@ final class OrderApiTest extends TestCase
             ['reserved', 'reserved', 'deducted', 'deducted', 'released', 'released'],
             array_column($settled->json('data.stockLedger'), 'type'),
         );
-        $this->postJson("/api/orders/$orderId/payment/query")->assertOk()->assertExactJson($settled->json());
-        $this->postJson("/api/orders/$orderId/payment")->assertOk()->assertExactJson($settled->json());
+        $this
+            ->postJson("/api/orders/$orderId/payment/query")
+            ->assertOk()
+            ->assertExactJson($settled->json());
+        $this
+            ->postJson("/api/orders/$orderId/payment")
+            ->assertOk()
+            ->assertExactJson($settled->json());
         $this
             ->getJson('/api/stores/1/inventory')
             ->assertOk()
@@ -530,7 +605,10 @@ final class OrderApiTest extends TestCase
             ->assertJsonCount(3, 'data.history');
         self::assertSame(['reserved', 'deducted', 'released'], array_column($paid->json('data.stockLedger'), 'type'));
         self::assertSame(0, Artisan::call('store-ordering:recover-payments'));
-        $this->getJson("/api/orders/$orderId")->assertOk()->assertExactJson($paid->json());
+        $this
+            ->getJson("/api/orders/$orderId")
+            ->assertOk()
+            ->assertExactJson($paid->json());
         $this
             ->getJson('/api/stores/1/inventory')
             ->assertOk()
@@ -684,6 +762,7 @@ final class OrderApiTest extends TestCase
     // 逐一拒絕錯誤綁定與非契約型別，確認失敗後晚到的待處理或相反終局不會反轉。
     public function testInvalidObservationsAndTerminalConflictPreserveStock(): void
     {
+        // 先建立店員原單，再於同一付款 HTTP 回覆逐次替換型別、綁定與終局。
         $this->insertFixture();
         $this->authenticate(2);
         $orderId = $this
@@ -694,6 +773,7 @@ final class OrderApiTest extends TestCase
         // 逐次竄改對外結果，對比本機可信綁定；開始付款先取得正常的 pending 回應。
         $binding = [];
         $change = ['status' => 'pending'];
+        // 建立請求記下原綁定，後續查詢只替換測試指定欄位，以逐項隔離不可信觀察。
         Http::fake(static function (Request $request) use (&$binding, &$change): PromiseInterface {
             if ($request->method() === 'POST') {
                 $binding = $request->data();
@@ -735,9 +815,15 @@ final class OrderApiTest extends TestCase
             ->assertJsonPath('data.payment.pendingReason', null)
             ->assertJsonPath('data.stockLedger.1.type', 'released')
             ->assertJsonCount(2, 'data.stockLedger');
-        $this->postJson("/api/orders/$orderId/payment/query")->assertOk()->assertExactJson($failed->json());
+        $this
+            ->postJson("/api/orders/$orderId/payment/query")
+            ->assertOk()
+            ->assertExactJson($failed->json());
         $change = ['status' => 'pending'];
-        $this->postJson("/api/orders/$orderId/payment/query")->assertOk()->assertExactJson($failed->json());
+        $this
+            ->postJson("/api/orders/$orderId/payment/query")
+            ->assertOk()
+            ->assertExactJson($failed->json());
 
         // 相反終局只追加異常，詳情、歷程與實體庫存仍符合已確認的失敗結果。
         $change = ['status' => 'paid'];
@@ -760,6 +846,7 @@ final class OrderApiTest extends TestCase
     // 門市限制與總部權限先於外呼，總部可透過同來源入口讀取清單及決定結果。
     public function testPaymentAndMockConsoleEnforceAccessBeforeCallingService(): void
     {
+        // 建立台北原單及可辨識的模擬金流回覆，先核對跨店與總部角色邊界。
         $this->insertFixture();
         $this->authenticate(2);
         $orderId = $this
@@ -780,7 +867,10 @@ final class OrderApiTest extends TestCase
         $this->authenticate(3);
         foreach (['payment', 'payment/query'] as $operation) {
             $missing = $this->postJson("/api/orders/9007199254740991/$operation")->assertNotFound();
-            $this->postJson("/api/orders/$orderId/$operation")->assertNotFound()->assertExactJson($missing->json());
+            $this
+                ->postJson("/api/orders/$orderId/$operation")
+                ->assertNotFound()
+                ->assertExactJson($missing->json());
         }
         $this->getJson('/api/mock-payments')->assertForbidden();
         $this->postJson("/api/mock-payments/$id/decision", ['status' => 'paid'])->assertForbidden();
@@ -803,7 +893,10 @@ final class OrderApiTest extends TestCase
             ->postJson("/api/mock-payments/$id/decision", ['status' => 'failed'])
             ->assertConflict()
             ->assertJsonPath('code', 'PAYMENT_STATE_CONFLICT');
-        $this->getJson("/api/orders/$orderId")->assertOk()->assertJsonPath('data.status', 'awaiting_payment');
+        $this
+            ->getJson("/api/orders/$orderId")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'awaiting_payment');
         Http::assertSentCount(3);
     }
 
@@ -854,7 +947,9 @@ final class OrderApiTest extends TestCase
         ]]);
 
         // 目錄後續改名調價不會改寫歷史快照，實體庫存也未被扣除。
-        DB::table('products')->where('id', 1)->update(['name' => '新濾掛咖啡', 'price' => 70]);
+        DB::table('products')
+            ->where('id', 1)
+            ->update(['name' => '新濾掛咖啡', 'price' => 70]);
         $this
             ->getJson('/api/orders/' . $order['id'])
             ->assertOk()
@@ -920,6 +1015,7 @@ final class OrderApiTest extends TestCase
     // 後一品項缺貨時整單不成立，另一間門市的可售量也不受影響。
     public function testInsufficientStockLeavesNoPartialOrderAndDoesNotAffectAnotherStore(): void
     {
+        // 以總部建立第二品項缺貨的多品項請求，核對整單與另一門市均不受影響。
         $this->insertFixture();
         $this->authenticate(1);
         $this
@@ -957,6 +1053,7 @@ final class OrderApiTest extends TestCase
     // 操作鍵綁定使用者與正規化後的訂購內容，保留字母大小寫。
     public function testReplayUsesSameOrderAndRejectsChangedContentAcrossStores(): void
     {
+        // 先建立有大小寫操作鍵的多品項原單，保存第一次回應供重送內容比對。
         $this->insertFixture();
         $this->authenticate(1);
         $items = [['productId' => 1, 'quantity' => 2], ['productId' => 2, 'quantity' => 1]];
@@ -964,7 +1061,9 @@ final class OrderApiTest extends TestCase
         $id = $first->json('data.id');
 
         // 調價及重新排列明細不影響重送，保留和建立歷程也不增加。
-        DB::table('products')->where('id', 1)->update(['price' => 80]);
+        DB::table('products')
+            ->where('id', 1)
+            ->update(['price' => 80]);
         $this
             ->createOrder('Shared-Key', array_reverse($items))
             ->assertOk()
@@ -1079,6 +1178,7 @@ final class OrderApiTest extends TestCase
     // 真實原始 JSON 應拒絕非整數、超界、重複品項與多餘欄位。
     public function testInvalidJsonAndOrderInputsHaveNoBusinessEffects(): void
     {
+        // 保存有效原始 JSON，再逐一替換字面型別及結構，避免測試工具先正規化。
         $this->insertFixture();
         $this->authenticate(2);
         $valid = '{"storeId":1,"operationKey":"raw","items":[{"productId":1,"quantity":1}]}';
@@ -1162,6 +1262,7 @@ final class OrderApiTest extends TestCase
     // 乘法及加法各自超界時拒絕，且不會先寫入歷程或處理其他訂單到期。
     public function testMoneyOverflowDoesNotWriteButSafeIntegerMaximumWorks(): void
     {
+        // 先建立即將到期的對照單，讓金額溢位拒絕是否誤觸到期處理可被辨識。
         $this->insertFixture();
         $this->authenticate(1);
         $this->setDatabaseClock('2026-11-06 00:00:00+00');
@@ -1171,7 +1272,9 @@ final class OrderApiTest extends TestCase
 
         // 以足夠庫存區分溢位與缺貨，並檢查另一張逾期訂單的狀態保持原樣。
         $max = 9007199254740991;
-        DB::table('products')->where('id', 1)->update(['price' => $max]);
+        DB::table('products')
+            ->where('id', 1)
+            ->update(['price' => $max]);
         $this
             ->createOrder('multiplication', [['productId' => 1, 'quantity' => 2]])
             ->assertUnprocessable()
@@ -1211,6 +1314,7 @@ final class OrderApiTest extends TestCase
     // 排程未執行時，庫存及新訂單仍會各自處理相關門市的整單到期。
     public function testInventoryAndCreationExpireReservationsWithoutScheduler(): void
     {
+        // 固定建單時間並建立兩店原單，分別核對庫存讀取及開單會處理自身門市到期。
         $this->insertFixture();
         $this->authenticate(1);
         $this->setDatabaseClock('2026-11-06 00:00:00+00');
@@ -1264,6 +1368,7 @@ final class OrderApiTest extends TestCase
     // 排程重跑會略過已釋放訂單，處理中與尚未到期的訂單仍保有庫存。
     public function testExpiryCommandReleasesDueOrdersAndLeavesProcessingReserved(): void
     {
+        // 建立到期、處理中與未到期的對照單，讓排程只釋放合格保留的效果可被辨識。
         $this->insertFixture();
         $this->authenticate(1);
         $this->setDatabaseClock('2026-11-06 00:00:00+00');
@@ -1281,8 +1386,10 @@ final class OrderApiTest extends TestCase
             ->assertCreated()
             ->json('data.id');
 
-        // 付款入口在後續票實作，測試資料直接建立處理中狀態與對應歷程。
-        DB::table('orders')->where('id', $processing)->update(['status' => 'processing']);
+        // 此到期案例直接建立處理中狀態及歷程，專門驗證排程不釋放已開始付款的保留。
+        DB::table('orders')
+            ->where('id', $processing)
+            ->update(['status' => 'processing']);
         DB::table('order_history')->insert([
             'order_id' => $processing, 'status' => 'processing', 'occurred_at' => '2026-11-06 00:01:00+00',
         ]);
@@ -1337,6 +1444,7 @@ final class OrderApiTest extends TestCase
     // 清單篩選及翻頁使用台北日界線與穩定的第二排序鍵。
     public function testListFiltersByExactIdStatusStoreAndTaipeiDayBoundaries(): void
     {
+        // 以台北日期邊界與相同建立時間布置原單，讓篩選及第二排序鍵的結果可精確比對。
         $this->insertFixture();
         $this->authenticate(1);
         $items = [['productId' => 1, 'quantity' => 1]];
@@ -1415,6 +1523,7 @@ final class OrderApiTest extends TestCase
     // 兩店員只能看到各自門市；總部可以跨店，訂單不提供修改入口。
     public function testOrderAccessIsStoreScopedAndOrdersCannotBeEdited(): void
     {
+        // 先以匿名身分核對私人訂單入口，再建立雙店原單驗證店員與總部範圍。
         $this->insertFixture();
         $this->getJson('/api/orders')->assertUnauthorized();
         $this->postJson('/api/orders')->assertUnauthorized();

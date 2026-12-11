@@ -24,6 +24,7 @@ final readonly class HeadquartersPaymentController
     // 只有總部能轉送清單請求，無法核對的遠端回應明確顯示為服務錯誤。
     public function index(Request $request): JsonResponse
     {
+        // 先確認總部角色，再驗證操作輸入及轉送內部金流，越權請求不外呼。
         abort_unless($request->user()->role === 'headquarters', 403);
         $page = PageData::fromQuery($request->query());
         $response = $this->mock->list($page);
@@ -38,6 +39,7 @@ final readonly class HeadquartersPaymentController
     // 總部可決定結果；遠端既有相反終局、查無識別及無法核對的回應分開回報。
     public function decide(Request $request, string $paymentId): JsonResponse
     {
+        // 先確認總部角色，再驗證操作輸入及轉送內部金流，越權請求不外呼。
         abort_unless($request->user()->role === 'headquarters', 403);
         $status = PaymentDecision::fromRequest($request)->value;
         $paymentId = strtolower($paymentId);
@@ -62,6 +64,7 @@ final readonly class HeadquartersPaymentController
     // 派送維持總部權限及 CSRF，只有可核對的遠端 202 代表已排入待辦。
     public function dispatch(Request $request, string $paymentId): JsonResponse
     {
+        // 先確認總部角色，再驗證操作輸入及轉送內部金流，越權請求不外呼。
         abort_unless($request->user()->role === 'headquarters', 403);
         $mode = PaymentDispatchMode::fromRequest($request)->value;
         $response = $this->mock->dispatch(strtolower($paymentId), $mode);

@@ -9,9 +9,11 @@ use Illuminate\Support\Facades\Http;
 
 final class EcpayClient
 {
+    // 查詢既有 Stage 交易並核對簽章與原綁定，不從外部傳輸失敗推定付款失敗。
     /** @return array{?array, ?string} 可信查單欄位或固定未知原因，不回傳供應商原文。 */
     public function query(object $intent): array
     {
+        // 以原持久化交易識別產生查單欄位及檢查碼，重試不另建付款。
         $fields = [
             'MerchantID' => config('services.ecpay.merchant_id'),
             'MerchantTradeNo' => $intent->merchant_trade_no,

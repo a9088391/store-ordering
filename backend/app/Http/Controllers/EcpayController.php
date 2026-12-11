@@ -22,9 +22,11 @@ final readonly class EcpayController
     // 只有明確啟用且本人授權成功，才提交不可變的 Stage 表單。
     public function checkout(Request $request, string $order): JsonResponse
     {
+        // 先檢查 Stage 設定與路徑識別，再由應用層在鎖內核對原訂單資格。
         EcpayProtocol::requireConfigured();
         $id = $this->orderId($order);
         $intent = $this->reservations->prepareEcpay($request->user(), $id, true);
+        // 狀態不允許時沿用訂單衝突回應，不送出表單或查單請求。
         if ($intent instanceof OrderConflict) {
             return response()->json(['code' => $intent->value, 'message' => $intent->message()], 409);
         }
@@ -42,9 +44,11 @@ final readonly class EcpayController
     // 人工查詢只讀取既有意圖；未知結果不重建交易，也不釋放保留庫存。
     public function query(Request $request, string $order): JsonResponse
     {
+        // 先檢查 Stage 設定與路徑識別，再由應用層在鎖內核對原訂單資格。
         EcpayProtocol::requireConfigured();
         $id = $this->orderId($order);
         $intent = $this->reservations->prepareEcpay($request->user(), $id, false);
+        // 狀態不允許時沿用訂單衝突回應，不送出表單或查單請求。
         if ($intent instanceof OrderConflict) {
             return response()->json(['code' => $intent->value, 'message' => $intent->message()], 409);
         }

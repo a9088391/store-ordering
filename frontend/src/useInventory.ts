@@ -4,6 +4,7 @@ import { needsSession } from './workspace'
 
 // 庫存表與建單商品各自保有頁碼，但共用相同的授權查詢與取消舊請求規則。
 export function useInventory(storeId: number, sessionExpired: () => void, active = ref(true)) {
+  // 每個庫存使用者各自持有頁碼、結果與重試版本，避免表格和草稿互相覆寫。
   const data = shallowRef<InventoryPage | null>(null)
   const failed = ref(false)
   const page = ref(1)
@@ -17,6 +18,7 @@ export function useInventory(storeId: number, sessionExpired: () => void, active
     data.value = null
     failed.value = false
     const controller = new AbortController()
+    // watch 被新條件取代或卸載時，取消本次唯一讀取。
     onCleanup(() => controller.abort())
 
     try {
@@ -28,6 +30,7 @@ export function useInventory(storeId: number, sessionExpired: () => void, active
         page.value = lastPage.value
         return
       }
+      // 採用已核對頁碼的完整結果，讓空頁與錯誤狀態可由畫面區分。
       data.value = result
     } catch (error) {
       // 過期畫面不能觸發重新確認會話。

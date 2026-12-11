@@ -28,6 +28,8 @@ if (LimitRequestBody::exceedsAtEntry($_SERVER)) {
     return;
 }
 
+// 通過原始本文大小檢查後才載入應用設定，避免超限請求進入會話流程。
 $app = require_once __DIR__ . '/../bootstrap/app.php';
 
+// 交回 Laravel 的完整請求流程，沿用既有 middleware 與路由邊界。
 $app->handleRequest(Request::capture());

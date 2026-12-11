@@ -30,6 +30,7 @@ let listRead: AbortController | undefined
 
 const statusLabels = { pending: '待決定', paid: '已付款', failed: '付款失敗' }
 const numberFormat = new Intl.NumberFormat('zh-TW')
+// 由目前操作的付款識別推導忙碌狀態，讓外層共用相同導覽限制。
 const busy = computed(() => actionPaymentId.value !== null)
 
 // 決定與派送未完成時，外層導覽需保留此畫面及請求。
@@ -37,6 +38,7 @@ watch(busy, (active) => emit('busy', active), { flush: 'sync' })
 
 // 安全重讀目前有限頁；決定回應不明時只用 GET 核對，不再次送出決定。
 async function readPage(requestedPage = page.value): Promise<void> {
+  // 先取消舊清單並建立本次讀取擁有者，讀取期間移除過期列與錯誤。
   listRead?.abort()
   const controller = new AbortController()
   listRead = controller
@@ -49,6 +51,7 @@ async function readPage(requestedPage = page.value): Promise<void> {
     let result = await getMockPayments(requestedPage, controller.signal, perPage)
     if (controller.signal.aborted || lifetime.signal.aborted) return
     let visiblePage = requestedPage
+    // 依伺服器總筆數校正越界頁碼，重新走相同讀取入口。
     let pages = Math.max(1, Math.ceil(result.meta.total / result.meta.perPage))
     if (requestedPage > pages) {
       page.value = pages
@@ -57,6 +60,7 @@ async function readPage(requestedPage = page.value): Promise<void> {
     }
 
     // 新付款可能推動剛決定的項目到下一頁；最多再讀取一頁完成安全核對。
+    // 查詢回呼只比對原付款識別，避免把其他列當成決定結果。
     const target = pendingReadback.value
     if (
       target
@@ -65,6 +69,7 @@ async function readPage(requestedPage = page.value): Promise<void> {
     ) {
       const next = await getMockPayments(requestedPage + 1, controller.signal, perPage)
       if (controller.signal.aborted || lifetime.signal.aborted) return
+      // 下一頁仍以相同付款識別搜尋，找到才移動畫面頁碼。
       if (next.data.some((payment) => payment.paymentId === target.paymentId)) {
         result = next
         visiblePage = requestedPage + 1
@@ -73,6 +78,7 @@ async function readPage(requestedPage = page.value): Promise<void> {
       }
     }
 
+    // 採用仍有效的讀取結果，同步目前頁碼及總頁數。
     if (controller.signal.aborted || lifetime.signal.aborted) return
     payments.value = result
     page.value = visiblePage
@@ -80,6 +86,7 @@ async function readPage(requestedPage = page.value): Promise<void> {
 
     // 只清除已由讀回資料找到的決定，找不到時保留手動重查線索。
     if (target) {
+      // 從本次結果找回原付款，只有找到時才能判斷決定是否已生效。
       const current = result.data.find((payment) => payment.paymentId === target.paymentId)
       if (current) {
         if (current.status === target.status) {
@@ -95,6 +102,7 @@ async function readPage(requestedPage = page.value): Promise<void> {
       }
     }
   } catch (error) {
+    // 已取消讀取不再處理錯誤；會話失效交由外層，其餘保留重試入口。
     if (controller.signal.aborted || lifetime.signal.aborted) return
     if (needsSession(error)) emit('sessionExpired')
     else {
@@ -102,12 +110,14 @@ async function readPage(requestedPage = page.value): Promise<void> {
       if (pendingReadback.value) feedback.value = '決定結果尚未確認。請重新載入清單核對，不要重送決定。'
     }
   } finally {
+    // 只由仍有效的讀取解除載入，避免較舊請求清掉新請求的等待狀態。
     if (!controller.signal.aborted) loading.value = false
   }
 }
 
 // 只允許目前清單仍為待決定的付款被人工決定一次。
 async function decide(payment: MockPayment, status: 'paid' | 'failed'): Promise<void> {
+  // 先檢查畫面互斥與目前狀態，再記住本次操作的付款以停用導覽。
   if (busy.value || payment.status !== 'pending') return
   actionPaymentId.value = payment.paymentId
   feedback.value = ''
@@ -119,12 +129,14 @@ async function decide(payment: MockPayment, status: 'paid' | 'failed'): Promise<
       if (lifetime.signal.aborted) return
     } catch (error) {
       if (lifetime.signal.aborted) return
+      // 舊工作區不處理失敗；會話失效只重新確認身分，不補送決定。
       if (needsSession(error)) {
         emit('sessionExpired')
         return
       }
     }
 
+    // 一次決定結束後用 GET 找回同一付款，並在 DOM 更新後聚焦結果。
     pendingReadback.value = { paymentId: payment.paymentId, status }
     await readPage(page.value)
     if (!lifetime.signal.aborted) {
@@ -132,12 +144,14 @@ async function decide(payment: MockPayment, status: 'paid' | 'failed'): Promise<
       feedbackElement.value?.focus()
     }
   } finally {
+    // 回讀與焦點處理結束才解除操作互斥，保留期間內的畫面擁有者。
     actionPaymentId.value = null
   }
 }
 
 // 終局付款可明確排入原通知事件；不明回應不自動重送。
 async function dispatch(payment: MockPayment, mode: PaymentDispatchMode): Promise<void> {
+  // 只接受終局付款的明確派送操作，先清掉前次回饋並保留派送模式。
   if (busy.value || payment.status === 'pending') return
   actionPaymentId.value = payment.paymentId
   actionMode.value = mode
@@ -166,6 +180,7 @@ async function dispatch(payment: MockPayment, mode: PaymentDispatchMode): Promis
       feedback.value = '通知派送結果尚未確認，可能已排入佇列。請確認目前付款狀態後，再手動重送。'
     }
   } finally {
+    // 不論結果是否可確認都結束這次人工操作；未知結果仍留在回饋。
     actionPaymentId.value = null
     actionMode.value = null
   }
@@ -178,13 +193,20 @@ async function dispatch(payment: MockPayment, mode: PaymentDispatchMode): Promis
 
 // 換頁沿用同一讀取入口，讓舊頁結果不能覆蓋新頁。
 function changePage(nextPage: number): void {
-  if (busy.value || loading.value || nextPage < 1 || nextPage > lastPage.value) return
+  // 同時限制寫入、載入與頁碼邊界，避免交錯導覽或無效分頁。
+  if (
+    busy.value
+    || loading.value
+    || nextPage < 1
+    || nextPage > lastPage.value
+  ) return
   page.value = nextPage
   void readPage(nextPage)
 }
 
 // 總部面板卸載後不再允許舊請求更新新會話畫面。
 onBeforeUnmount(() => {
+  // 同時結束工作區與清單讀取生命週期，不讓舊結果跨會話顯示。
   lifetime.abort()
   listRead?.abort()
 })
@@ -260,9 +282,17 @@ watch(() => props.active, (active) => {
       </table>
     </div>
     <nav v-if="lastPage > 1" class="pagination" aria-label="模擬付款分頁">
-      <button class="secondary" type="button" :disabled="page === 1 || loading || busy" @click="changePage(page - 1)">上一頁</button>
+      <button class="secondary" type="button" :disabled="
+        page === 1
+        || loading
+        || busy
+      " @click="changePage(page - 1)">上一頁</button>
       <span>第 {{ page }} / {{ lastPage }} 頁 · 共 {{ payments?.meta.total ?? 0 }} 筆</span>
-      <button class="secondary" type="button" :disabled="page === lastPage || loading || busy" @click="changePage(page + 1)">下一頁</button>
+      <button class="secondary" type="button" :disabled="
+        page === lastPage
+        || loading
+        || busy
+      " @click="changePage(page + 1)">下一頁</button>
     </nav>
     <p v-else-if="payments" class="payment-count">共 {{ payments.meta.total }} 筆</p>
   </section>

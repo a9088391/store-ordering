@@ -24,6 +24,7 @@ final class MockPaymentNotificationTest extends TestCase
     // 使用真正的模擬金流路由；只在測試應用啟動時切換服務角色。
     public function createApplication(): Application
     {
+        // 只在建立本次測試應用時切換角色，finally 必須恢復原環境值。
         $previous = getenv('STORE_ORDERING_SERVICE');
         putenv('STORE_ORDERING_SERVICE=mock-payment');
         try {
@@ -36,6 +37,7 @@ final class MockPaymentNotificationTest extends TestCase
     // 在 PHPUnit 既有 PostgreSQL 隔離交易內安裝模擬金流的實際資料表。
     protected function setUp(): void
     {
+        // 沿用專用 PostgreSQL guard 與外層回滾交易後，才安裝模擬服務資料表。
         parent::setUp();
         self::assertSame(0, Artisan::call('migrate', [
             '--path' => 'database/mock-payment-migrations',
@@ -47,6 +49,7 @@ final class MockPaymentNotificationTest extends TestCase
     // 驗證決定、延遲、失聯、重新簽章與重送沿用同一原始事件。
     public function testDispatchesKeepTheEventAndRetryAfterTheLease(): void
     {
+        // 固定應用時鐘及資料庫牆鐘，讓延遲與租期的等號邊界可重現。
         $time = CarbonImmutable::parse('2026-11-07 03:00:00 UTC');
         $this->atTime($time);
         $binding = $this->createPayment();
@@ -69,20 +72,32 @@ final class MockPaymentNotificationTest extends TestCase
         $this->postJson('/api/payment-notifications', [])->assertNotFound();
         $this->postJson('/api/payments/' . Str::uuid() . '/dispatch', ['mode' => 'immediate'])->assertNotFound();
         $this->postJson("$path/dispatch", ['mode' => 'immediate'])->assertConflict();
-        $this->postJson("$path/decision", $event)->assertOk()->assertExactJson(['data' => $binding + $event]);
-        $this->postJson("$path/decision", $event)->assertOk()->assertExactJson(['data' => $binding + $event]);
+        $this
+            ->postJson("$path/decision", $event)
+            ->assertOk()
+            ->assertExactJson(['data' => $binding + $event]);
+        $this
+            ->postJson("$path/decision", $event)
+            ->assertOk()
+            ->assertExactJson(['data' => $binding + $event]);
         $this->postJson("$path/decision", ['status' => 'failed'])->assertConflict();
         self::assertSame(0, Artisan::call(self::COMMAND));
         self::assertCount(0, $attempts);
 
         // 立即與延遲各有待辦，兩次請求使用相同事件識別。
-        $eventId = $this->postJson("$path/dispatch", ['mode' => 'delayed'])->assertAccepted()->json('data.eventId');
+        $eventId = $this
+            ->postJson("$path/dispatch", ['mode' => 'delayed'])
+            ->assertAccepted()
+            ->json('data.eventId');
         self::assertTrue(Str::isUuid($eventId));
         self::assertSame(0, Artisan::call(self::COMMAND));
         self::assertCount(0, $attempts);
-        $this->postJson("$path/dispatch", ['mode' => 'immediate'])->assertAccepted()->assertExactJson([
-            'data' => ['eventId' => $eventId, 'mode' => 'immediate'],
-        ]);
+        $this
+            ->postJson("$path/dispatch", ['mode' => 'immediate'])
+            ->assertAccepted()
+            ->assertExactJson([
+                'data' => ['eventId' => $eventId, 'mode' => 'immediate'],
+            ]);
         self::assertSame(0, Artisan::call(self::COMMAND));
         self::assertCount(1, $attempts);
 
@@ -94,9 +109,12 @@ final class MockPaymentNotificationTest extends TestCase
         }
 
         // 已送達後仍可明確重送，成功回應的既有待辦不再自動領取。
-        $this->postJson("$path/dispatch", ['mode' => 'immediate'])->assertAccepted()->assertExactJson([
-            'data' => ['eventId' => $eventId, 'mode' => 'immediate'],
-        ]);
+        $this
+            ->postJson("$path/dispatch", ['mode' => 'immediate'])
+            ->assertAccepted()
+            ->assertExactJson([
+                'data' => ['eventId' => $eventId, 'mode' => 'immediate'],
+            ]);
         self::assertSame(0, Artisan::call(self::COMMAND));
         self::assertCount(4, $attempts);
         $body = $attempts[0]->body();
@@ -116,23 +134,35 @@ final class MockPaymentNotificationTest extends TestCase
     // 升級前的終局在首次派送補建事件，單次排程可處理多筆立即待辦。
     public function testOldTerminalPaymentCanDispatchMultipleTimesInOneTick(): void
     {
+        // 先建立待處理付款，再模擬升級前僅保存終局而尚無事件的資料。
         $binding = $this->createPayment();
         $paymentId = $binding['paymentId'];
         $path = "/api/payments/$paymentId/dispatch";
         // 模擬前一版已保存終局，但尚未具備事件資料表的付款紀錄。
-        DB::table('payments')->where('payment_id', $paymentId)->update(['status' => 'failed']);
+        DB::table('payments')
+            ->where('payment_id', $paymentId)
+            ->update(['status' => 'failed']);
         Http::preventStrayRequests()->fake([self::CALLBACK => Http::response()]);
 
         // 第一次補建後固定同一事件，三筆待辦同一次排程就會送達。
-        $eventId = $this->postJson($path, ['mode' => 'immediate'])->assertAccepted()->json('data.eventId');
+        $eventId = $this
+            ->postJson($path, ['mode' => 'immediate'])
+            ->assertAccepted()
+            ->json('data.eventId');
         for ($count = 0; $count < 2; $count++) {
-            $this->postJson($path, ['mode' => 'immediate'])->assertAccepted()->assertJsonPath('data.eventId', $eventId);
+            $this
+                ->postJson($path, ['mode' => 'immediate'])
+                ->assertAccepted()
+                ->assertJsonPath('data.eventId', $eventId);
         }
         self::assertSame(0, Artisan::call(self::COMMAND));
         Http::assertSentCount(3);
         self::assertSame(0, Artisan::call(self::COMMAND));
         Http::assertSentCount(3);
-        $this->getJson("/api/payments/$paymentId")->assertOk()->assertJsonPath('data.status', 'failed');
+        $this
+            ->getJson("/api/payments/$paymentId")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'failed');
     }
 
     // 建立一筆具有固定綁定的待處理付款，不倚賴其他服務或先前測試資料。

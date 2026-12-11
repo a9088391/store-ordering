@@ -25,6 +25,7 @@ function navigate(next: 'create' | 'list'): void {
 
 // 導覽後將鍵盤焦點移到新頁標題，沿用訂單頁的閱讀順序。
 watch(page, (current) => {
+  // 依目前頁面挑選標題，再移動焦點以延續鍵盤閱讀順序。
   const heading = current === 'create' ? 'create-order-heading'
     : current === 'detail' ? 'order-detail-heading' : 'order-list-heading'
   main.value?.querySelector<HTMLElement>(`#${heading}`)?.focus()

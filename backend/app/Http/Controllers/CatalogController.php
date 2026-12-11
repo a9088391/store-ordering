@@ -38,6 +38,7 @@ final class CatalogController
     // 回傳所有登入角色共用的商品目錄，金額明確轉成 TWD 整數。
     public function products(Request $request): JsonResponse
     {
+        // 先驗證頁碼及頁長，再以商品識別固定查詢順序。
         $page = PageData::fromQuery($request->query());
         $products = DB::table('products')
             ->select('id', 'name', 'price')

@@ -21,6 +21,7 @@ final class OrderListQuery
             }
             $orders->where('store_id', $filters->storeId);
         }
+        // 單號及狀態條件只縮小既有授權範圍，不改變門市或本人隔離。
         if ($filters->orderNumber !== null) {
             $orders->where('id', $filters->orderNumber);
         }

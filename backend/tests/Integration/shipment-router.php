@@ -22,7 +22,11 @@ if (!is_string($schema) || preg_match('/\Ashipment_http_[a-f0-9]{12}\z/', $schem
 if (PHP_SAPI === 'cli-server') {
     $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
     $asset = is_string($path) ? realpath('/app/public' . $path) : false;
-    if ($asset !== false && str_starts_with($asset, '/app/public/build/') && is_file($asset)) {
+    if (
+        $asset !== false
+        && str_starts_with($asset, '/app/public/build/')
+        && is_file($asset)
+    ) {
         return false;
     }
 }
@@ -31,10 +35,12 @@ $app = require '/app/bootstrap/app.php';
 
 // 設定載入後才指定獨立 schema、cookie 及合成供應商，不改原映像或 Stage 設定。
 $app->afterBootstrapping(LoadConfiguration::class, static function ($app) use ($schema): void {
+    // 先核對設定仍指向本案隔離資料庫，避免 fixture 覆寫展示環境設定。
     $config = $app->make('config');
     if ($config->get('database.connections.pgsql.database') !== 'store_ordering_test') {
         throw new LogicException('Refusing non-test shipment fixture database.');
     }
+    // 通過目標檢查後才指定獨立 schema、cookie 與合成供應商，保留原映像不變。
     $config->set('database.connections.pgsql.search_path', $schema);
     $config->set('session.cookie', 'shipment11_fixture_session');
     $config->set('services.ecpay', [
@@ -55,6 +61,7 @@ $app->booted(static function () use ($schema): void {
 
     // 禁止任何真實外呼；唯一可替換的是官方固定查單 URL，其他目的地立即失敗。
     Http::preventStrayRequests();
+    // 只在固定查單邊界產生合成可信結果，並核對請求及業務交易已結束。
     Http::fake([EcpayProtocol::QUERY_URL => static function (ClientRequest $outbound) {
         $trade = $outbound['MerchantTradeNo'];
         if (
@@ -87,6 +94,7 @@ $app->booted(static function () use ($schema): void {
             'failed' => '10200095',
             default => throw new LogicException('Unknown shipment fixture payment result.'),
         };
+        // 沿本 schema 的原意圖組成簽章回應，成功或失敗仍交正式付款流程套用。
         $fields = [
             'MerchantID' => '3002607',
             'MerchantTradeNo' => $trade,

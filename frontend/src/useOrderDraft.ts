@@ -9,6 +9,7 @@ type PendingOrder = { body: string; draft: OrderDraft }
 
 // 預估與送出共用欄位契約，接受前導零與 ASCII 數字，數值仍須為正安全整數。
 export function parseDraftQuantity(raw: string): number | undefined {
+  // 先檢查原始文字詞法，再轉型驗證範圍，不接受小數、符號或指數。
   if (!/^[0-9]+$/.test(raw)) return
   const quantity = Number(raw)
   return isPositiveSafeInteger(quantity) ? quantity : undefined
@@ -30,6 +31,7 @@ export function useOrderDraft(
     ? `store-ordering:customer-pending-order:${scope.draftScope}`
     : `store-ordering:pending-order:${scope.actorId}:${scope.storeId}`
   const recipient = ref({ name: '', address: '' })
+  // 草稿、保存狀態與提交旗標由同一工作區持有，跨頁不重新建立操作鍵。
   const lines = ref<DraftLine[]>([])
   const productId = ref<number | null>(null)
   const pendingOrder = shallowRef<PendingOrder | null>(null)
@@ -39,6 +41,7 @@ export function useOrderDraft(
 
   // 只列出庫存目前頁可新增的商品，草稿可保留其他頁已選的品項。
   const selectableProducts = computed(() => {
+    // 先按商品識別排除已選列，內層 map 與 filter 僅推導目前頁的可選商品。
     const selected = new Set(lines.value.map((line) => line.productId))
     return (catalog.data.value?.data ?? []).filter((product) => !selected.has(product.id))
   })
@@ -47,6 +50,7 @@ export function useOrderDraft(
 
   // 將原始本文帶回畫面；未驗證的資料會鎖住建立功能以免重複開單。
   function restorePending(): void {
+    // 讀取及驗證失敗時保留儲存內容，鎖住新建單並讓使用者手動恢復。
     try {
       // 以原字串重送；解析結果僅用於核對與回填欄位。
       const body = sessionStorage.getItem(storageKey)
@@ -67,6 +71,7 @@ export function useOrderDraft(
 
   // 只移除這次已確定的本文，其他嘗試的復原資料仍屬於原嘗試。
   function clearPending(attempt: PendingOrder): boolean {
+    // 逐字比對本次本文；若儲存內容已被另一嘗試取代，就改為恢復該嘗試。
     try {
       const saved = sessionStorage.getItem(storageKey)
       if (saved === attempt.body) sessionStorage.removeItem(storageKey)
@@ -77,6 +82,7 @@ export function useOrderDraft(
       pendingOrder.value = null
       return true
     } catch {
+      // 無法讀寫瀏覽器儲存時不宣稱清理完成，讓建立結果仍提示待確認紀錄。
       return false
     }
   }
@@ -88,7 +94,13 @@ export function useOrderDraft(
 
   // 從目前授權庫存加入品項，數量由草稿列中的原生欄位調整。
   function addLine(): void {
-    if (pendingOrder.value || storageBlocked.value || scope.writeBusy() || lines.value.length >= 100) return
+    // 待確認、儲存失敗或共用忙碌期間都不改草稿，並保留最多一百項的限制。
+    if (
+      pendingOrder.value
+      || storageBlocked.value
+      || scope.writeBusy()
+      || lines.value.length >= 100
+    ) return
     const product = selectedProduct.value
     if (!product) return
     // 草稿切換商品頁時須保留當時顯示的名稱及單價。
@@ -98,6 +110,7 @@ export function useOrderDraft(
 
   // 只接受 API 明定的業務拒絕，未知結果則保留原操作。
   function rejectedCreate(error: unknown): string | undefined {
+    // 只將契約明列的狀態與代碼配對為可修正拒絕，其他失敗仍需原內容確認。
     if (!(error instanceof ApiError)) return
     if (error.status === 409 && error.code === 'INSUFFICIENT_STOCK') return '可售庫存不足，請調整品項或數量。'
     if (error.status === 409 && error.code === 'OPERATION_KEY_CONFLICT') return '操作鍵已用於內容不同的訂單，請先確認訂單清單。'
@@ -108,6 +121,7 @@ export function useOrderDraft(
 
   // 第一次送出前保存本文；只由使用者明確操作，才用同一份本文再次確認。
   async function submitOrder(): Promise<void> {
+    // 先保留互斥與儲存限制，既有未決嘗試直接使用原本文。
     if (scope.writeBusy() || storageBlocked.value) return
     draftFeedback.value = ''
     let attempt = pendingOrder.value
@@ -137,6 +151,7 @@ export function useOrderDraft(
           restorePending()
           return
         }
+        // 先在瀏覽器保存唯一鍵與完整本文，完成保存才允許下方送出 HTTP。
         const draft: OrderDraft = scope.storeId === null
           ? { operationKey: crypto.randomUUID(), items, recipient: { ...recipient.value } }
           : { storeId: scope.storeId, operationKey: crypto.randomUUID(), items }
@@ -173,6 +188,7 @@ export function useOrderDraft(
         return
       }
 
+      // 只有明確業務拒絕才嘗試解除原本文；未知結果必須保留供人工同鍵確認。
       const rejection = rejectedCreate(error)
       if (rejection) {
         draftFeedback.value = clearPending(attempt) ? rejection : `${rejection} 瀏覽器仍保留待確認紀錄。`
@@ -181,6 +197,7 @@ export function useOrderDraft(
         draftFeedback.value = '建立結果尚未確認。請使用原內容確認同一筆訂單。'
       }
     } finally {
+      // 結束本次提交等待；原本文是否保留由已確認的結果決定。
       creating.value = false
     }
   }
@@ -193,6 +210,7 @@ export function useOrderDraft(
 
   // 欄位更新集中在草稿擁有者；有待確認本文時不能改動品項。
   function updateQuantity(id: number, quantity: string): void {
+    // 依品項識別尋找原列，僅更新該列文字，不按列序推定商品。
     if (pendingOrder.value || scope.writeBusy()) return
     const line = lines.value.find((entry) => entry.productId === id)
     if (line) line.quantity = quantity
@@ -200,6 +218,7 @@ export function useOrderDraft(
 
   // 按品項識別移除，避免畫面列順序影響草稿操作。
   function removeLine(id: number): void {
+    // 依品項識別尋找原位置，未找到時維持原草稿。
     if (pendingOrder.value || scope.writeBusy()) return
     const index = lines.value.findIndex((entry) => entry.productId === id)
     if (index !== -1) lines.value.splice(index, 1)

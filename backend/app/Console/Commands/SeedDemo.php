@@ -82,6 +82,7 @@ final class SeedDemo extends Command
             return self::FAILURE;
         }
 
+        // 只有前述交易完整提交後才回報本次準備或播種結果。
         $this->info($this->option('upgrade-accounts') ? '示範帳號已準備，尚未新增顧客。' : '示範資料已備妥。');
 
         return self::SUCCESS;
@@ -95,6 +96,7 @@ final class SeedDemo extends Command
             return null;
         }
 
+        // 開啟同一個普通檔後再檢查內容，無法讀取時沿用固定拒絕訊息。
         $file = @fopen($path, 'rb');
         if ($file === false) {
             return null;
@@ -106,6 +108,7 @@ final class SeedDemo extends Command
             if ($stat === false || ($stat['mode'] & 0177777) !== 0100600) {
                 return null;
             }
+            // 只讀取上限加一位元組，完整超限或讀取失敗都不解析憑證。
             $content = stream_get_contents($file, 4097);
             if ($content === false || strlen($content) > 4096) {
                 return null;
@@ -120,6 +123,7 @@ final class SeedDemo extends Command
                 return null;
             }
 
+            // 逐組限制原始密碼位元組，避免 bcrypt 截斷或空字元造成不同憑證等價。
             foreach ($passwords as $password) {
                 if (!is_string($password) || !preg_match('/\A[^\x00]{1,72}\z/', $password)) {
                     return null;
@@ -151,8 +155,13 @@ final class SeedDemo extends Command
     // 只補舊版缺少的兩組憑證；既有顧客缺憑證必須還原備份，不能重產密碼。
     private function upgradePasswords(#[SensitiveParameter] array $passwords): void
     {
+        // 先核對資料庫尚無顧客，避免用新密碼取代已存在帳號的遺失憑證。
         $customers = array_slice(self::ACCOUNTS, 3, null, true);
-        if (DB::table('users')->whereIn('email', array_keys($customers))->exists()) {
+        if (
+            DB::table('users')
+                ->whereIn('email', array_keys($customers))
+                ->exists()
+        ) {
             throw new DomainException();
         }
 
@@ -170,6 +179,7 @@ final class SeedDemo extends Command
         if ($file === false) {
             throw new DomainException();
         }
+        // 寫入前重查開啟檔案的權限，任何不完整寫入都讓呼叫端中止發布。
         try {
             $stat = fstat($file);
             $content = json_encode($passwords, JSON_THROW_ON_ERROR) . "\n";
@@ -245,6 +255,7 @@ final class SeedDemo extends Command
             ];
         }
 
+        // 完整核對所有既有帳號後才批次新增，任一例外由外層交易回滾。
         if ($newUsers !== []) {
             DB::table('users')->insert($newUsers);
         }

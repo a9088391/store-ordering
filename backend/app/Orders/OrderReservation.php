@@ -161,7 +161,9 @@ final class OrderReservation
         return DB::transaction(function () use ($storeId, $orderId, $deliver): OrderDetailData|OrderConflict {
             $this->lockStore($storeId);
             $order = $this->lockOrder($orderId);
-            $shipment = DB::table('shipments')->where('order_id', $orderId)->first();
+            $shipment = DB::table('shipments')
+                ->where('order_id', $orderId)
+                ->first();
             if ($order->status !== 'paid' || $shipment === null) {
                 return OrderConflict::State;
             }
@@ -171,13 +173,21 @@ final class OrderReservation
                 return OrderConflict::State;
             }
             if (
-                (!$deliver && $shipment->status === 'pending')
-                || ($deliver && $shipment->status === 'shipped')
+                (
+                    !$deliver
+                    && $shipment->status === 'pending'
+                )
+                || (
+                    $deliver
+                    && $shipment->status === 'shipped'
+                )
             ) {
-                DB::table('shipments')->where('order_id', $orderId)->update([
-                    'status' => $deliver ? 'delivered' : 'shipped',
-                    $deliver ? 'delivered_at' : 'shipped_at' => $this->sqlTime($this->databaseNow()),
-                ]);
+                DB::table('shipments')
+                    ->where('order_id', $orderId)
+                    ->update([
+                        'status' => $deliver ? 'delivered' : 'shipped',
+                        $deliver ? 'delivered_at' : 'shipped_at' => $this->sqlTime($this->databaseNow()),
+                    ]);
             }
 
             return $this->detail($order);
@@ -224,8 +234,16 @@ final class OrderReservation
             if (!in_array($order->status, ['processing', 'paid', 'failed'], true)) {
                 return OrderConflict::State;
             }
-            $intent = DB::table('payment_intents')->where('order_id', $orderId)->firstOrFail();
-            if ($start && ($order->status !== 'processing' || !$intent->create_pending)) {
+            $intent = DB::table('payment_intents')
+                ->where('order_id', $orderId)
+                ->firstOrFail();
+            if (
+                $start
+                && (
+                    $order->status !== 'processing'
+                    || !$intent->create_pending
+                )
+            ) {
                 return $this->detail($order);
             }
 
@@ -282,9 +300,13 @@ final class OrderReservation
     // 已驗簽的通知先沿共同鎖序重讀綁定，避免依鎖外的舊資料漏記或錯歸屬異常。
     public function acceptsEcpayNotification(int $orderId, array $notification): bool
     {
-        $storeId = DB::table('orders')->where('id', $orderId)->value('store_id');
+        // 只在鎖外讀取不變的門市歸屬，後續依共同鎖序重讀付款及訂單。
+        $storeId = DB::table('orders')
+            ->where('id', $orderId)
+            ->value('store_id');
         abort_if($storeId === null, 404);
 
+        // 在交易內依門市與訂單鎖重核通知，不依賴控制器鎖外讀到的付款快照。
         return DB::transaction(function () use ($storeId, $orderId, $notification): bool {
             $this->lockStore((int) $storeId);
             $this->lockOrder($orderId);
@@ -333,9 +355,14 @@ final class OrderReservation
         ?string $reason,
         ?array $notification = null,
     ): ?bool {
-        $storeId = DB::table('orders')->where('id', $orderId)->value('store_id');
+        // 只在鎖外讀取不變的門市歸屬，後續依共同鎖序重讀付款及訂單。
+        $storeId = DB::table('orders')
+            ->where('id', $orderId)
+            ->value('store_id');
         abort_if($storeId === null, 404);
+        // 鎖內統一重核通知綁定與查單終局，讓人工查詢及回呼交錯仍沿用同一規則。
         return DB::transaction(function () use ($storeId, $orderId, $observed, $reason, $notification): ?bool {
+            // 外呼已結束才開啟業務交易，鎖內再次檢查供應商與通知綁定。
             $this->lockStore((int) $storeId);
             $order = $this->lockOrder($orderId);
             $intent = DB::table('payment_intents')
@@ -346,6 +373,7 @@ final class OrderReservation
                 return null;
             }
 
+            // 保留原查單是否未知，避免後續綁定不符被誤當成可恢復的連線失敗。
             $queryUnavailable = $observed === null;
 
             // Stage 固定出貨點共用門市鎖，供應商序號只可首次綁定一單，後續不得替換。
@@ -355,7 +383,10 @@ final class OrderReservation
                     $observed['MerchantID'] !== $fields['MerchantID']
                     || $observed['MerchantTradeNo'] !== $intent->merchant_trade_no
                     || $observed['TradeAmt'] !== (string) $intent->amount
-                    || ($intent->provider_trade_no !== null && $observed['TradeNo'] !== $intent->provider_trade_no)
+                    || (
+                        $intent->provider_trade_no !== null
+                        && $observed['TradeNo'] !== $intent->provider_trade_no
+                    )
                     || DB::table('payment_intents')
                         ->where('provider_trade_no', $observed['TradeNo'])
                         ->where('order_id', '<>', $orderId)
@@ -388,6 +419,7 @@ final class OrderReservation
                     $reason = 'callback_mismatch';
                 }
             }
+            // 無可信結果時只保留固定異常及待確認原因，不套用終局或異動庫存。
             if ($observed === null) {
                 if (in_array($reason, ['invalid_response', 'callback_mismatch'], true)) {
                     $this->recordEcpayAnomaly($orderId, $reason);
@@ -408,6 +440,7 @@ final class OrderReservation
                 $this->recordEcpayAnomaly($orderId, 'terminal_conflict');
                 return false;
             }
+            // 確認綁定與終局一致後才保存供應商序號，並共用既有結果套用流程。
             DB::table('payment_intents')
                 ->where('order_id', $orderId)
                 ->update(['provider_trade_no' => $observed['TradeNo']]);
@@ -420,6 +453,7 @@ final class OrderReservation
     // 呼叫端持有門市及訂單鎖；每單每種固定原因最多一筆，不保存原文或無界通知資料。
     private function recordEcpayAnomaly(int $orderId, string $reason): void
     {
+        // 在呼叫端持有的訂單鎖內檢查同原因是否已存在，避免重送擴增稽核。
         $events = DB::table('payment_anomalies')
             ->where('order_id', $orderId)
             ->where('reason', $reason);
@@ -601,12 +635,14 @@ final class OrderReservation
             $now = $this->databaseNow();
             if ($observed->status === 'paid') {
                 $this->deductStock($order, $now);
+                // 顧客 Stage 付款與唯一待出貨紀錄一起提交，mock 門市付款不建立物流。
                 if ($intent->provider === 'ecpay') {
                     DB::table('shipments')->insert([
                         'order_id' => $orderId, 'status' => 'pending', 'created_at' => $this->sqlTime($now),
                     ]);
                 }
             }
+            // 扣貨成功或明確失敗後，以同一交易完成狀態及保留釋放歷程。
             $this->release(DB::table('orders')->where('id', $orderId), $observed->status, $now);
             $order->status = $observed->status;
         }
@@ -628,7 +664,10 @@ final class OrderReservation
             'merchant_trade_no' => $fields['MerchantTradeNo'] ?? null,
             'checkout_fields' => $fields === null ? null : json_encode($fields, JSON_THROW_ON_ERROR),
         ]);
-        DB::table('orders')->where('id', $order->id)->update(['status' => 'processing']);
+        // 付款意圖與處理中狀態、歷程共用外層交易，不能留下僅有其一的結果。
+        DB::table('orders')
+            ->where('id', $order->id)
+            ->update(['status' => 'processing']);
         DB::table('order_history')->insert([
             'order_id' => $order->id, 'status' => 'processing', 'occurred_at' => $this->sqlTime($now),
         ]);
@@ -726,7 +765,9 @@ final class OrderReservation
             ->get(['product_id', 'quantity', 'type', 'occurred_at']);
 
         // 由已支出的額度推導耗盡，即使最後一次外呼後未及更新原因也能從詳情讀到。
-        $intent = DB::table('payment_intents')->where('order_id', $row->id)->first();
+        $intent = DB::table('payment_intents')
+            ->where('order_id', $row->id)
+            ->first();
         $payment = $intent === null ? null : new OrderPaymentData(
             $intent->payment_id,
             $row->status === 'processing' ? 'pending' : $row->status,
@@ -746,6 +787,7 @@ final class OrderReservation
             ->map(PaymentAnomalyData::fromRow(...))
             ->all();
 
+        // 將同一鎖內讀取的快照及歷程交給 DTO；配送沿用訂單唯一紀錄。
         return OrderDetailData::fromRows(
             $row,
             $items,
@@ -753,7 +795,9 @@ final class OrderReservation
             $ledger,
             $payment,
             $anomalies,
-            DB::table('shipments')->where('order_id', $row->id)->first(),
+            DB::table('shipments')
+                ->where('order_id', $row->id)
+                ->first(),
         );
     }
 
@@ -772,7 +816,10 @@ final class OrderReservation
             SELECT order_id, product_id, quantity, 'deducted', ? FROM deducted ORDER BY product_id",
             [$order->id, $order->store_id, $this->sqlTime($now)],
         );
-        $items = DB::table('order_items')->where('order_id', $order->id)->count();
+        // 比對真正寫入的扣除筆數與整筆快照，缺列時拋錯回滾整次終局。
+        $items = DB::table('order_items')
+            ->where('order_id', $order->id)
+            ->count();
         if ($deducted !== $items) {
             throw new LogicException('Payment stock deduction did not cover every order item.');
         }
@@ -848,6 +895,7 @@ final class OrderReservation
                 'occurred_at' => $createdAt,
             ];
         }
+        // 批次寫入快照、初始狀態與保留歷程，交由外層交易確保整單一起成立。
         DB::table('order_items')->insert($snapshots);
         DB::table('order_history')->insert([
             'order_id' => $orderId, 'status' => 'awaiting_payment', 'occurred_at' => $createdAt,

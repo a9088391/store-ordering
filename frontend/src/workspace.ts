@@ -16,5 +16,9 @@ export interface OrderScope {
 
 // 只有會話或防偽驗證失效才交給上層重新確認身分。
 export function needsSession(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 401 || error.status === 419)
+  return error instanceof ApiError
+    && (
+      error.status === 401
+      || error.status === 419
+    )
 }

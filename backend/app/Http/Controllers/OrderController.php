@@ -60,6 +60,7 @@ final class OrderController
             'to' => $dateRules,
         ])->validate();
 
+        // 只轉換已驗證的識別值，其餘篩選值保留原有查詢語意。
         return new OrderListFilters(
             isset($filters['storeId']) ? (int) $filters['storeId'] : null,
             isset($filters['orderNumber']) ? (int) $filters['orderNumber'] : null,
@@ -72,6 +73,7 @@ final class OrderController
     // 先驗證輸入及門市範圍，再依是否重送回傳不同的成功狀態。
     public function create(Request $request): JsonResponse
     {
+        // 先建立嚴格型別的草稿，再核對非顧客角色的門市範圍。
         $draft = OrderDraft::fromRequest($request);
         $actor = $request->user();
         if ($actor->role !== 'customer' && !$actor->canAccessStore($draft->storeId)) {

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 return [
+    // 會話持久化至本案資料庫，cookie 採瀏覽器 session 期限而非永久登入。
     'driver' => 'database',
     'table' => 'sessions',
     'lifetime' => 30,
@@ -12,6 +13,7 @@ return [
     'cookie' => env('SESSION_COOKIE', 'store_ordering_session'),
     'path' => '/',
     'domain' => null,
+    // 本案僅綁定 loopback HTTP；cookie 保留 HttpOnly 與 SameSite，公開部署須另核契約。
     'secure' => false,
     'http_only' => true,
     'same_site' => 'lax',

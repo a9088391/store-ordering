@@ -27,7 +27,11 @@ final readonly class OrderPayments
 
         // 人工查詢先查原識別；待確認時查無紀錄，才以相同內容補送建立。
         $response = $start ? $this->mock->create($intent) : $this->mock->find($intent->paymentId);
-        if (!$start && $response?->notFound() && $intent->status === 'pending') {
+        if (
+            !$start
+            && $response?->notFound()
+            && $intent->status === 'pending'
+        ) {
             $response = $this->mock->create($intent);
         }
 

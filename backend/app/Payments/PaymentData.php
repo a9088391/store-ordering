@@ -28,7 +28,11 @@ final readonly class PaymentData
     // 建立只接受四個綁定欄位，避免呼叫者在建立時決定結果。
     public static function fromCreate(mixed $payload): ?self
     {
-        if (!is_array($payload) || count($payload) !== 4 || ($payload['currency'] ?? null) !== 'TWD') {
+        if (
+            !is_array($payload)
+            || count($payload) !== 4
+            || ($payload['currency'] ?? null) !== 'TWD'
+        ) {
             return null;
         }
 
@@ -59,6 +63,7 @@ final readonly class PaymentData
     // 外部資料維持 JSON 型別語意，拒絕整數字串、浮點及超出安全範圍的值。
     private static function fromBinding(array $payload, string $status): ?self
     {
+        // 先取出外部綁定值，後續逐欄驗證原始 JSON 型別及安全整數界線。
         $id = $payload['paymentId'] ?? null;
         $orderId = $payload['orderId'] ?? null;
         $amount = $payload['amount'] ?? null;

@@ -98,6 +98,7 @@ SELECT :'roles_valid'::boolean
 SQL
 )
 
+# 僅接受整組角色、owner 與跨庫權限檢查回傳 t；其餘結果一律中止初始化。
 if [ "$ready" != t ]; then
     printf '本案 PostgreSQL 角色或資料庫 owner 不符，請先檢查既有設定。\n' >&2
     exit 1

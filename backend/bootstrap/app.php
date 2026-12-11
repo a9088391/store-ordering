@@ -28,6 +28,7 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     // 每個排程器只執行自己的資料庫工作，跨服務結果透過 HTTP 傳送。
     ->withSchedule(function (Schedule $schedule) use ($mockPayment): void {
+        // 先按服務角色分流，模擬服務不執行訂單資料庫的到期或付款恢復。
         if ($mockPayment) {
             $schedule->command('store-ordering:dispatch-payment-notification')->everySecond();
             return;

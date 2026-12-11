@@ -36,6 +36,7 @@ case "${1:-}" in
         usage
         ;;
 esac
+# 以固定模式建立本機設定與 volume 路徑，後續操作共用這組明確目標。
 local_dir=".local/$1"
 volume="${project}_postgres-data"
 volume_owner=/var/lib/postgresql/.store-ordering-owner
@@ -44,10 +45,12 @@ mock_env="$local_dir/mock-payment.env"
 notification_env="$local_dir/payment-notifications.env"
 command="${2:-}"
 [ "$#" -eq 2 ] || usage
+# 只接受既有操作清單，避免把任意外部指令交給 Compose。
 case "$command" in
     up|restart|down|ps|phpunit|reset|benchmark) ;;
     *) usage ;;
 esac
+# 限制負載模式的可用操作，讓一般維護入口不會誤用負載設定。
 case "$project:$command" in
     store-ordering-load-*:up|store-ordering-load-*:down|store-ordering-load-*:ps|store-ordering-load-*:benchmark) ;;
     store-ordering-load-*:*|*:benchmark) usage ;;
@@ -97,7 +100,10 @@ fi
 for file in "$local_dir/runtime.env" "$accounts" "$mock_env" "$notification_env"; do
     if [[
         -L "$file"
-        || ( -e "$file" && ! -f "$file" )
+        || (
+            -e "$file"
+            && ! -f "$file"
+        )
     ]]; then
         printf '拒絕使用非一般檔案的本機設定：%s\n' "$file" >&2
         exit 1
@@ -129,10 +135,13 @@ unset STORE_ORDERING_MOCK_PAYMENT_DB_PASSWORD STORE_ORDERING_PAYMENT_HMAC_KEY
 
 # 每次從目前存在的私密檔組裝參數，重設後只載入新一代的通知金鑰。
 configure_compose() {
+    # 先載入這個模式的基本設定，後續只追加實際存在的金流與通知設定檔。
     compose=(docker compose -f compose.yaml -p "$project" --env-file "$local_dir/runtime.env")
+    # 有金流設定才加入對應 env-file，保留既有模式的相依順序。
     if [ -f "$mock_env" ]; then
         compose+=(--env-file "$mock_env")
     fi
+    # 最後加入目前的通知金鑰檔，重設後不沿用已移除的舊檔。
     if [ -f "$notification_env" ]; then
         compose+=(--env-file "$notification_env")
     fi
@@ -141,7 +150,9 @@ configure_compose() {
 # 用清單區分「尚未建立」與 Docker 查詢失敗，避免誤用新憑證啟動舊資料。
 find_volume() {
     local candidates
+    # 查詢失敗直接回傳錯誤，不把 Docker 不可用誤判為沒有資料卷。
     candidates="$(docker volume ls --quiet --filter "name=$volume")" || return 1
+    # 以完整名稱比對候選清單，避免部分相符的 volume 被當成本案目標。
     if grep -Fxq -- "$volume" <<< "$candidates"; then
         printf '%s\n' "$volume"
     fi
@@ -163,6 +174,7 @@ write_private_file() {
             return 1
         fi
     fi
+    # 發布或沿用既有檔案後移除暫存連結，留下正式路徑與原權限。
     rm -f -- "$temporary"
 }
 
@@ -189,6 +201,7 @@ prepare_runtime() {
             "STORE_ORDERING_DB_PASSWORD=$db_password" \
             "STORE_ORDERING_POSTGRES_PASSWORD=$postgres_password")"
     fi
+    # 限制原有或新建執行設定的讀取權限，再計算供歸屬核對的指紋。
     chmod 600 "$local_dir/runtime.env"
 
     # 路徑可能被另一份安裝重用，指紋只用來核對同一份私密設定，避免暴露原文。
@@ -214,6 +227,7 @@ prepare_accounts() {
             '{"hq@example.test":"%s","taipei@example.test":"%s","taichung@example.test":"%s"}' \
             "$hq" "$taipei" "$taichung")"
     fi
+    # 無論帳密沿用或新建，都將正式帳號檔限制為目前使用者讀寫。
     chmod 600 "$accounts"
 }
 
@@ -234,16 +248,19 @@ prepare_mock_password() {
             fi
         fi
 
+        # 確認不存在需復原的角色後才產生密碼，並使本輪 Compose 載入相同新值。
         mock_password="$(openssl rand -hex 24)"
         write_private_file "$mock_env" "STORE_ORDERING_MOCK_PAYMENT_DB_PASSWORD=$mock_password"
         compose+=(--env-file "$mock_env")
     fi
+    # 沿用或補建完成後限制金流設定檔權限。
     chmod 600 "$mock_env"
 }
 
 # 舊環境獨立補建通知金鑰，不覆寫任何既有資料庫密碼或應用程式密鑰。
 prepare_notification_key() {
     local key setting
+    # 只在設定不存在時建立新金鑰，已有值留給下方格式與權限檢查。
     if [ ! -f "$notification_env" ]; then
         key="$(openssl rand -hex 32)"
         write_private_file "$notification_env" "STORE_ORDERING_PAYMENT_HMAC_KEY=$key"
@@ -266,6 +283,7 @@ account_file_identity() {
 # 容器只能改主機預建的暫存單檔；發布前中斷不會留下已入庫卻遺失的顧客密碼。
 prepare_customer_accounts() {
     local original_identity
+    # 先記住正式檔的擁有者與權限，再複製到容器可寫的專用暫存檔。
     original_identity="$(account_file_identity "$accounts")"
     accounts_temporary="$(mktemp "$local_dir/.accounts-upgrade.XXXXXX")"
     cp -p -- "$accounts" "$accounts_temporary"
@@ -328,6 +346,7 @@ start_services() {
             exit 1
         fi
     ' sh "$volume_owner" "$volume_identity"
+    # 完成遷移、播種與資料卷綁定後才啟動網站及背景排程器。
     "${compose[@]}" up -d --wait --no-build --pull never app scheduler mock-payment mock-payment-scheduler
     printf '網站 http://127.0.0.1:%s，初始帳密 %s\n' "$STORE_ORDERING_PORT" "$accounts"
 }
@@ -337,6 +356,7 @@ find_owned_volume() {
     local target owner image registered_identity
     target="$(find_volume)" || return 1
     [ -n "$target" ] || return 0
+    # 核對 volume 的 project、名稱、driver 與 options，拒絕不同歸屬或儲存方式。
     owner="$(docker volume inspect "$target" --format \
         '{{index .Labels "com.docker.compose.project"}}|{{index .Labels "com.docker.compose.volume"}}|{{.Driver}}|{{len .Options}}')" || return 1
     if [ "$owner" != "$project|postgres-data|local|0" ]; then
@@ -364,22 +384,29 @@ find_owned_volume() {
     fi
     if [[
         "$registered_identity" != "$volume_identity"
-        && ( -n "$registered_identity" || ${1:-} != allow-unregistered )
+        && (
+            -n "$registered_identity"
+            || ${1:-} != allow-unregistered
+        )
     ]]; then
         printf '無法核對資料卷歸屬：%s。請核對原工作目錄及私密設定。\n' "$target" >&2
         return 1
     fi
+    # 只有通過歸屬核對的 volume 才回傳給後續操作。
     printf '%s\n' "$target"
 }
 
 # 異動服務前核對同專案名的容器來自本 checkout，避免影響其他 checkout。
 verify_project_containers() {
     local containers id target format
+    # 組合容器標籤與資料庫掛載身分，後續逐一比對 checkout 與固定 volume。
     format='{{index .Config.Labels "com.docker.compose.project.working_dir"}}|'
     format+='{{index .Config.Labels "com.docker.compose.project.config_files"}}'
     format+='{{if eq (index .Config.Labels "com.docker.compose.service") "db"}}|'
     format+='{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Name}}{{end}}{{end}}{{end}}'
+    # 僅列出固定 project 的容器，再核對每個容器的實際設定來源。
     containers="$(docker ps -aq --filter "label=com.docker.compose.project=$project")"
+    # 逐一檢查非空容器識別，不以同 project 名稱直接認定歸屬正確。
     while IFS= read -r id; do
         [ -n "$id" ] || continue
         # 資料庫容器的實際掛載也要對應操作者看到的目標。
@@ -436,6 +463,7 @@ reset_local() {
 # 保留展示環境的既有配額，拒絕同時使用另一個隔離測試環境。
 verify_load_isolation() {
     local running peer
+    # 列出目前執行中的 project，拒絕另一個一般測試或負載環境共用配額。
     running="$(docker ps --format '{{.Label "com.docker.compose.project"}}')"
     while IFS= read -r peer; do
         case "$peer" in
@@ -451,6 +479,7 @@ verify_load_isolation() {
 
 # 先讓負載程序排空並寫完證據，才由 EXIT 釋放測試環境操作鎖。
 stop_benchmark() {
+    # 排空期間忽略重複訊號，避免在子程序尚未完成證據寫入前提早釋放操作鎖。
     trap '' HUP INT TERM
     # 啟動子程序前也可能收到訊號，此時 $! 尚未設定。
     if (set +u; [ -n "$!" ]); then
@@ -460,6 +489,7 @@ stop_benchmark() {
     exit "$1"
 }
 
+# 先用目前模式的檔案準備 Compose 參數，再檢查測試資源互斥及分派操作。
 configure_compose
 # 測試與負載互相排除，以免和展示環境合計超過上限。
 if [ "$project" != store-ordering ]; then
@@ -481,13 +511,16 @@ case "$command" in
         "${compose[@]}" stop mock-payment-scheduler app scheduler mock-payment
         start_services
         ;;
+    # 重設已在前段取得綁定目標的確認，這裡交回同一套歸屬檢查與重建流程。
     reset)
         reset_local
         ;;
+    # 正常重啟沿用原設定與 volumes，並等待既有服務回報就緒。
     restart)
         "${compose[@]}" restart
         "${compose[@]}" start --wait --wait-timeout 60
         ;;
+    # 負載停止前額外核對 checkout；查詢或停止仍使用已選定的固定 project。
     down|ps)
         if [[ "$project" == store-ordering-load-* && "$command" == down ]]; then
             verify_project_containers

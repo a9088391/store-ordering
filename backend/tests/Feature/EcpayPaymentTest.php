@@ -19,14 +19,18 @@ final class EcpayPaymentTest extends TestCase
     // 顧客由公開 API 取得同一份簽章表單，回應遺失後重送也不產生第二筆付款。
     public function testCheckoutPersistsOneStageFormAndKeepsMockRecoverySeparate(): void
     {
+        // 先建立本人訂單並封鎖真實外呼，取得首次持久化表單供後續重送比對。
         $id = $this->order();
         Http::preventStrayRequests();
-        $first = $this->postJson("/api/orders/$id/ecpay/checkout")->assertOk()
+        $first = $this
+            ->postJson("/api/orders/$id/ecpay/checkout")
+            ->assertOk()
             ->assertJsonPath('data.status', 'processing')
             ->assertJsonPath('data.payment.provider', 'ecpay')
             ->assertJsonPath('checkout.environment', 'stage')
             ->assertJsonPath('checkout.fields.ChoosePayment', 'Credit')
-            ->assertJsonPath('checkout.fields.EncryptType', '1')->json();
+            ->assertJsonPath('checkout.fields.EncryptType', '1')
+            ->json();
         $this
             ->postJson("/api/orders/$id/ecpay/checkout")
             ->assertOk()
@@ -43,19 +47,21 @@ final class EcpayPaymentTest extends TestCase
     // 可信查單才完成付款，重查與重送終局不重複扣貨、歷程或建立出貨。
     public function testTrustedQuerySettlesStockAndShipmentOnce(): void
     {
+        // 由本人原單取得 Stage 表單識別，只以合成可信查單完成付款。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
             ->assertOk()
             ->json('checkout.fields');
         $this->fakeQuery($checkout, '1');
-        $paid = $this->postJson("/api/orders/$id/ecpay/query")->assertOk()
+        $paid = $this
+            ->postJson("/api/orders/$id/ecpay/query")
+            ->assertOk()
             ->assertJsonPath('data.status', 'paid')
             ->assertJsonPath('data.shipment.status', 'pending')
-
-                ->assertJsonCount(3, 'data.history')
-                ->assertJsonCount(3, 'data.stockLedger')
-                ->json();
+            ->assertJsonCount(3, 'data.history')
+            ->assertJsonCount(3, 'data.stockLedger')
+            ->json();
         $this
             ->postJson("/api/orders/$id/ecpay/query")
             ->assertOk()
@@ -72,6 +78,7 @@ final class EcpayPaymentTest extends TestCase
     // 公開通知沒有 session；有效通知只觸發綁定查單，重送只產生一次終局。
     public function testNotificationRequiresTrustedMatchingQueryAndRejectsSimulation(): void
     {
+        // 先取得原交易及合成可信回應，以相同通知比較模擬連通與實際結算流程。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -90,14 +97,20 @@ final class EcpayPaymentTest extends TestCase
             ->assertJsonPath('data.status', 'processing');
 
         // 真實成功通知遇到同交易尚未付款時保留未知，要求供應商重送而不提前 ACK。
-        $pending = $this->getJson("/api/orders/$id")->assertOk()->json();
+        $pending = $this
+            ->getJson("/api/orders/$id")
+            ->assertOk()
+            ->json();
         $this->fakeQuery($checkout, '0');
         $body = $this->notification($checkout);
         $this
             ->notify($body)
             ->assertStatus(503)
             ->assertContent('0|RETRY');
-        $this->getJson("/api/orders/$id")->assertOk()->assertExactJson($pending);
+        $this
+            ->getJson("/api/orders/$id")
+            ->assertOk()
+            ->assertExactJson($pending);
         $this
             ->getJson("/api/orders/$id")
             ->assertOk()
@@ -116,7 +129,8 @@ final class EcpayPaymentTest extends TestCase
             ->getJson("/api/orders/$id")
             ->assertOk()
             ->assertJsonPath('data.status', 'paid')
-            ->assertJsonPath('data.shipment.status', 'pending')->assertJsonCount(3, 'data.history');
+            ->assertJsonPath('data.shipment.status', 'pending')
+            ->assertJsonCount(3, 'data.history');
         $this->assertDatabaseCount('shipments', 1);
         $this->assertDatabaseHas('store_inventory', ['product_id' => 1, 'on_hand' => 10]);
     }
@@ -124,6 +138,7 @@ final class EcpayPaymentTest extends TestCase
     // 查單前必須存在原付款；各種未知結果和晚到的 pending 都保留原終局與庫存。
     public function testUnknownAndExplicitFailurePreserveReservationUntilTrustedTerminal(): void
     {
+        // 先確認未建立付款不能查單，再沿原表單逐一替換未知或不可信的結果。
         $id = $this->order();
         Http::preventStrayRequests();
         $this->postJson("/api/orders/$id/ecpay/query")->assertConflict();
@@ -135,8 +150,8 @@ final class EcpayPaymentTest extends TestCase
             ->json('checkout.fields');
         foreach (
             [
-            ['TradeStatus' => '0'], ['TradeStatus' => '9'], ['MerchantID' => '999'],
-            ['MerchantTradeNo' => 'DifferentTrade000001'], ['TradeAmt' => '91'], ['TradeNo' => ''],
+                ['TradeStatus' => '0'], ['TradeStatus' => '9'], ['MerchantID' => '999'],
+                ['MerchantTradeNo' => 'DifferentTrade000001'], ['TradeAmt' => '91'], ['TradeNo' => ''],
             ] as $changes
         ) {
             $this->fakeQuery($checkout, '1', $changes);
@@ -148,12 +163,14 @@ final class EcpayPaymentTest extends TestCase
             $this->assertDatabaseHas('store_inventory', ['product_id' => 1, 'on_hand' => 12]);
         }
         $this->fakeQuery($checkout, '10200095');
-        $failed = $this->postJson("/api/orders/$id/ecpay/query")->assertOk()
-            ->assertJsonPath('data.status', 'failed')->assertJsonPath('data.shipment', null)
-
-                ->assertJsonCount(3, 'data.history')
-                ->assertJsonCount(2, 'data.stockLedger')
-                ->json();
+        $failed = $this
+            ->postJson("/api/orders/$id/ecpay/query")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'failed')
+            ->assertJsonPath('data.shipment', null)
+            ->assertJsonCount(3, 'data.history')
+            ->assertJsonCount(2, 'data.stockLedger')
+            ->json();
         $this
             ->postJson("/api/orders/$id/ecpay/query")
             ->assertOk()
@@ -176,6 +193,7 @@ final class EcpayPaymentTest extends TestCase
     // 供應商不回應、HTTP 錯誤、錯 MAC 或歧義資料都不能推定付款失敗。
     public function testTransportAndMalformedResponsesKeepOriginalPayment(): void
     {
+        // 保存合法查單本文，再改變傳輸狀態或原始位元組，避免更換原交易識別。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -196,8 +214,11 @@ final class EcpayPaymentTest extends TestCase
         $transportFailures = [404 => 'payment_not_found', 503 => 'service_unavailable', 302 => 'service_unavailable'];
         foreach ($transportFailures as $status => $reason) {
             $this->queryStatus = $status;
-            $this->postJson("/api/orders/$id/ecpay/query")->assertOk()
-                ->assertJsonPath('data.status', 'processing')->assertJsonPath('data.payment.pendingReason', $reason);
+            $this
+                ->postJson("/api/orders/$id/ecpay/query")
+                ->assertOk()
+                ->assertJsonPath('data.status', 'processing')
+                ->assertJsonPath('data.payment.pendingReason', $reason);
         }
         $this->queryStatus = 200;
         $this->queryTimeout = true;
@@ -217,6 +238,7 @@ final class EcpayPaymentTest extends TestCase
     // 無效或歧義 callback 在驗簽及綁定前拒絕，不外呼也不改訂單。
     public function testInvalidNotificationNeverQueriesOrChangesBusinessState(): void
     {
+        // 建立原表單但禁止外呼，讓非法通知是否越過驗證邊界可被直接辨識。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -226,11 +248,13 @@ final class EcpayPaymentTest extends TestCase
         $body = $this->notification($checkout);
         foreach (
             [
-            $body . '&TradeAmt=90', $this->notification($checkout, ['tradeamt' => '90']), $body . '&TradeAmt%5B%5D=90',
-            $body . '&Trade.Amt=90', $body . '&TradeAmt=%zz',
-            str_replace('CheckMacValue=', 'CheckMacValue=BAD', $body),
-            $this->notification($checkout, ['MerchantID' => '999']),
-            $this->notification($checkout, ['MerchantTradeNo' => 'UnknownTrade00000001']),
+                $body . '&TradeAmt=90',
+                $this->notification($checkout, ['tradeamt' => '90']),
+                $body . '&TradeAmt%5B%5D=90',
+                $body . '&Trade.Amt=90', $body . '&TradeAmt=%zz',
+                str_replace('CheckMacValue=', 'CheckMacValue=BAD', $body),
+                $this->notification($checkout, ['MerchantID' => '999']),
+                $this->notification($checkout, ['MerchantTradeNo' => 'UnknownTrade00000001']),
             ] as $invalid
         ) {
             $this
@@ -250,6 +274,7 @@ final class EcpayPaymentTest extends TestCase
     // 已驗簽且定位原意圖的錯金額及既有交易編號衝突，拒絕前各留一筆有界稽核。
     public function testBoundNotificationMismatchesAreAuditedWithoutQueryOrSettlement(): void
     {
+        // 先由可信 pending 查單固定供應商序號，保存原詳情及外呼數作為拒絕基準。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -294,13 +319,14 @@ final class EcpayPaymentTest extends TestCase
     // Stage 必須明確啟用；URL 的單一 query 或 fragment 也不符合獨立回呼契約。
     public function testConfigurationAndOwnershipFailBeforeCreatingAnIntent(): void
     {
+        // 保留尚未發起付款的本人單，逐一核對設定及所有權拒絕先於持久化意圖。
         $id = $this->order();
         foreach (
             [
-            'https://callback.example.test/api/ecpay/notifications?x=1',
-            'https://callback.example.test/api/ecpay/notifications#fragment',
-            'http://callback.example.test/api/ecpay/notifications',
-            'https://callback.example.test/api/Ecpay/notifications',
+                'https://callback.example.test/api/ecpay/notifications?x=1',
+                'https://callback.example.test/api/ecpay/notifications#fragment',
+                'http://callback.example.test/api/ecpay/notifications',
+                'https://callback.example.test/api/Ecpay/notifications',
             ] as $url
         ) {
             config(['services.ecpay.return_url' => $url]);
@@ -323,6 +349,7 @@ final class EcpayPaymentTest extends TestCase
     // 先綁定的綠界交易不可被替換；paid 的相反失敗與晚到 pending 都不能反轉終局。
     public function testProviderBindingAndPaidTerminalCannotBeReplaced(): void
     {
+        // 先用可信 pending 綁定原供應商交易，再測試替換序號及晚到終局的拒絕。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -362,6 +389,7 @@ final class EcpayPaymentTest extends TestCase
     // 顯式拒絕通知須和可信失敗相符；成功通知不能套用 failed，錯 MAC 查單也不能結案。
     public function testCallbackFailureRequiresMatchingTrustedTerminal(): void
     {
+        // 先建立原付款並提供可信失敗，確認通知聲稱成功時仍不能誤套用。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -400,7 +428,8 @@ final class EcpayPaymentTest extends TestCase
             ->getJson("/api/orders/$id")
             ->assertOk()
             ->assertJsonPath('data.status', 'failed')
-            ->assertJsonPath('data.shipment', null)->assertJsonCount(3, 'data.history');
+            ->assertJsonPath('data.shipment', null)
+            ->assertJsonCount(3, 'data.history');
         $this->assertDatabaseCount('shipments', 0);
         $this->assertDatabaseHas('store_inventory', ['product_id' => 1, 'on_hand' => 12]);
     }
@@ -408,14 +437,17 @@ final class EcpayPaymentTest extends TestCase
     // 正常通知可省略 SimulatePaid，可信查單仍是唯一付款依據。
     public function testNormalNotificationWithoutSimulationFieldStillRequiresQuery(): void
     {
+        // 以原交易產生省略 SimulatePaid 的正常通知，仍要求走可信查單後才結算。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
             ->assertOk()
             ->json('checkout.fields');
         $this->fakeQuery($checkout, '1');
-        $this->notify($this->notification($checkout, ['SimulatePaid' => null]))
-            ->assertOk()->assertContent('1|OK');
+        $this
+            ->notify($this->notification($checkout, ['SimulatePaid' => null]))
+            ->assertOk()
+            ->assertContent('1|OK');
         $this
             ->getJson("/api/orders/$id")
             ->assertOk()
@@ -426,6 +458,7 @@ final class EcpayPaymentTest extends TestCase
     // 已綁別單的供應商交易是無效觀察，不能讓唯一約束變成 500 或部分扣貨。
     public function testProviderTradeNumberBoundToAnotherOrderHasNoBusinessEffects(): void
     {
+        // 先讓原單綁定供應商序號，再建立另一原單觀察相同序號的衝突處理。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -436,10 +469,13 @@ final class EcpayPaymentTest extends TestCase
             ->postJson("/api/orders/$id/ecpay/query")
             ->assertOk()
             ->assertJsonPath('data.status', 'processing');
-        $other = $this->postJson('/api/orders', [
-            'operationKey' => 'stage-other', 'items' => [['productId' => 1, 'quantity' => 2]],
-            'recipient' => ['name' => '合成收件人', 'address' => '測試地址'],
-        ])->assertCreated()->json('data.id');
+        $other = $this
+            ->postJson('/api/orders', [
+                'operationKey' => 'stage-other', 'items' => [['productId' => 1, 'quantity' => 2]],
+                'recipient' => ['name' => '合成收件人', 'address' => '測試地址'],
+            ])
+            ->assertCreated()
+            ->json('data.id');
         $otherCheckout = $this
             ->postJson("/api/orders/$other/ecpay/checkout")
             ->assertOk()
@@ -463,6 +499,7 @@ final class EcpayPaymentTest extends TestCase
     // 成功通知查單期間若人工查詢先完成付款，晚到的 pending 應 ACK 且不補寫衝突或改終局。
     public function testLatePendingCallbackRechecksTerminalAfterProviderQuery(): void
     {
+        // 保存原交易的 pending 本文，準備在回呼外呼期間插入公開人工查單。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -489,7 +526,8 @@ final class EcpayPaymentTest extends TestCase
             ->getJson("/api/orders/$id")
             ->assertOk()
             ->assertJsonPath('data.status', 'paid')
-            ->assertJsonPath('data.shipment.status', 'pending')->assertJsonCount(0, 'data.anomalies');
+            ->assertJsonPath('data.shipment.status', 'pending')
+            ->assertJsonCount(0, 'data.anomalies');
         $this->assertDatabaseHas('store_inventory', ['product_id' => 1, 'on_hand' => 10]);
         $this->assertDatabaseCount('order_history', 3);
         $this->assertDatabaseCount('shipments', 1);
@@ -498,6 +536,7 @@ final class EcpayPaymentTest extends TestCase
     // 回呼外呼期間若可信人工查詢先綁定另一供應商序號，鎖內重核必須拒絕而不能沿舊快照結案。
     public function testCallbackBindingIsRecheckedAfterProviderQuery(): void
     {
+        // 保存原回呼將取得的可信結果，準備在交付前先由人工查單建立不同綁定。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -533,6 +572,7 @@ final class EcpayPaymentTest extends TestCase
     // 尚未綁定時，通知和查單供應商序號不同仍是原有錯綁定，不能被成功/pending 重試特例放行。
     public function testDifferentProviderPendingResultDoesNotEnterSuccessRetryBranch(): void
     {
+        // 以原表單產生不同供應商序號的 pending 查單，隔離成功通知重試特例的條件。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -556,6 +596,7 @@ final class EcpayPaymentTest extends TestCase
     // 已失敗單收到成功通知但可信查單仍為 pending 時，保留終局並去重記錄既有不一致。
     public function testFailedOrderPendingSuccessCallbackRetainsMismatchAudit(): void
     {
+        // 先透過可信查單形成 failed 終局，保存詳情後再送出相反的成功通知。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -594,6 +635,7 @@ final class EcpayPaymentTest extends TestCase
     // 回呼外呼期間若另一人工查詢已結算 failed，鎖內重核仍須沿原有不一致稽核處理。
     public function testLatePendingCallbackAuditsFailureCommittedDuringQuery(): void
     {
+        // 保存原交易的 pending 回應，準備在回呼等待時先提交可信 failed 終局。
         $id = $this->order();
         $checkout = $this
             ->postJson("/api/orders/$id/ecpay/checkout")
@@ -648,6 +690,7 @@ final class EcpayPaymentTest extends TestCase
             'MerchantID' => '3002607', 'MerchantTradeNo' => $checkout['MerchantTradeNo'],
             'TradeNo' => '26000000000000000001', 'TradeAmt' => '90', 'RtnCode' => '1', 'SimulatePaid' => '0',
         ], $changes);
+        // 省略值為 null 的通知欄位，用來覆蓋供應商合法未傳欄位的情況。
         $fields = array_filter($fields, static fn ($value): bool => $value !== null);
         $fields['CheckMacValue'] = \App\Payments\EcpayProtocol::mac($fields, 'synthetic-key', 'synthetic-iv');
 
@@ -687,6 +730,7 @@ final class EcpayPaymentTest extends TestCase
                 return Http::response($this->queryBody, $this->queryStatus);
             }]);
         }
+        // 以本次指定的合成結果更新 stub 本文，原查單綁定及簽章欄位保持可核對。
         $this->queryBody = http_build_query($fields);
     }
 
@@ -697,6 +741,7 @@ final class EcpayPaymentTest extends TestCase
             'enabled' => true, 'merchant_id' => '3002607', 'hash_key' => 'synthetic-key',
             'hash_iv' => 'synthetic-iv', 'return_url' => 'https://callback.example.test/api/ecpay/notifications',
         ], 'app.url' => 'http://localhost']);
+        // 建立只供隔離交易使用的顧客、出貨點及庫存，不接觸外部 Stage。
         DB::table('stores')->insert(['id' => 1, 'name' => '台北門市']);
         DB::table('users')->insert([
             ['id' => 4, 'name' => '測試顧客', 'email' => 'a@example.test', 'role' => 'customer',
@@ -706,12 +751,16 @@ final class EcpayPaymentTest extends TestCase
         ]);
         DB::table('products')->insert(['id' => 1, 'name' => '咖啡', 'price' => 45]);
         DB::table('store_inventory')->insert(['store_id' => 1, 'product_id' => 1, 'on_hand' => 12]);
+        // 以本人角色經建單入口保存收件快照與保留，回傳後續測試的原訂單。
         $this->authenticate(4);
 
-        return $this->postJson('/api/orders', [
-            'operationKey' => 'stage-order', 'items' => [['productId' => 1, 'quantity' => 2]],
-            'recipient' => ['name' => '合成收件人', 'address' => '測試地址'],
-        ])->assertCreated()->json('data.id');
+        return $this
+            ->postJson('/api/orders', [
+                'operationKey' => 'stage-order', 'items' => [['productId' => 1, 'quantity' => 2]],
+                'recipient' => ['name' => '合成收件人', 'address' => '測試地址'],
+            ])
+            ->assertCreated()
+            ->json('data.id');
     }
 
     // 保留真實 session 期限與角色檢查，只有框架測試預設的 CSRF 例外仍待實際 HTTP 補驗。

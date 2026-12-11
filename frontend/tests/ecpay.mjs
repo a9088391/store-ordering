@@ -5,6 +5,7 @@ const stage = 'https://payment-stage.ecpay.com.tw/Cashier/AioCheckOut/V5'
 
 // 真實登入及建單走呼叫端已核對的 origin；供應商與 ECPay 結果僅以限縮 route fixture 驗證前端，不連外。
 export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId, expectOrderLayout }) {
+  // 先確認目前會話是顧客，再建立本次 fixture 與表單、查詢次數的獨立計數。
   const sessionResponse = await buyer.request.get('/api/session')
   const session = await sessionResponse.json()
   assert.equal(session.user.role, 'customer')
@@ -27,6 +28,7 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
   page.on('pageerror', onError)
   // 付款恢復不得另建單或自動取消，真正 fixture 建立及清理由獨立 API context 處理。
   const onRequest = (request) => {
+    // 只記頁面發出的建單或取消 POST，用來排除付款恢復偷建單或自動取消。
     const path = new URL(request.url()).pathname
     if (
       request.method() === 'POST'
@@ -42,6 +44,7 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
 
   // 每筆 fixture 由真實本人 API 建立，結束時只取消本次仍待付款的原單。
   async function createFixture() {
+    // 用同一本人會話及 token 建立合成原單，後續供應商效果僅留在頁面 fixture。
     const response = await buyer.request.post('/api/orders', {
       headers: { 'X-CSRF-TOKEN': session.csrfToken, Accept: 'application/json' },
       data: { operationKey: randomUUID(), recipient: { name: '合成付款顧客', address: '合成付款地址' }, items: [{ productId: 1, quantity: 1 }] },
@@ -50,7 +53,9 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
     const data = (await response.json()).data
     createdIds.push(data.id)
     // 每張合成原單有自己的模擬交易；同一張的表單不得送出第二次。
-    tradeNo = randomUUID().replaceAll('-', '').slice(0, 20)
+    tradeNo = randomUUID()
+      .replaceAll('-', '')
+      .slice(0, 20)
     paymentId = randomUUID()
     return data
   }
@@ -64,13 +69,15 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
     }
   }
 
-  // 同一商店交易只追加一次終局與對應異動，供畫面驗證可信結果的顯示。
+  // 依所選終局組合原交易的歷程與異動，供這次畫面情境驗證結果顯示。
   function terminal(status) {
+    // 逐商品展開終局應呈現的異動類型；內層 map 保留原數量，不影響真實庫存。
     return {
       ...order, status, shipment: status === 'paid'
         ? { status: 'pending', history: [{ status: 'pending', occurredAt: order.createdAt }] } : null,
       payment: { ...order.payment, status, pendingReason: null },
       history: [...order.history, { status, occurredAt: order.createdAt }],
+      // 依各品項展開本次終局應顯示的異動，內層 map 使用原數量與建立時間。
       stockLedger: [...order.stockLedger, ...order.items.flatMap((item) => (
         (status === 'paid' ? ['released', 'deducted'] : ['released']).map((type) => ({ productId: item.productId, quantity: item.quantity, type, occurredAt: order.createdAt }))
       ))],
@@ -97,6 +104,7 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
     assert.equal((await actual.json()).data.status, 'awaiting_payment')
 
     // GET 回站只讀目前授權詳情；其餘真實同源請求維持原路徑。
+    // 只覆寫本次原單的 GET；其他訂單及操作仍走真實來源。
     await page.route(`${origin}/api/orders/*`, async (route) => {
       if (route.request().method() !== 'GET' || new URL(route.request().url()).pathname !== `/api/orders/${order.id}`) return route.continue()
       if (failRead) {
@@ -105,6 +113,7 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
       }
       await route.fulfill({ json: { data: order } })
     })
+    // 只安排目前 checkout 模式的受控回應，核對 POST 及 token 後才更新畫面 fixture。
     await page.route(`${origin}/api/orders/*/ecpay/checkout`, async (route) => {
       checkoutPosts++
       assert.equal(route.request().method(), 'POST')
@@ -113,11 +122,13 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
         failRead = true
         return route.fulfill({ status: 503, json: {} })
       }
+      // 處理中的 fixture 維持同一交易；只有未發起的原單才補上模擬付款資料。
       order = order.status === 'awaiting_payment' ? processing(order) : order
       const fields = { MerchantID: '3002607', MerchantTradeNo: tradeNo, TotalAmount: String(order.total), ChoosePayment: 'Credit', CheckMacValue: 'A'.repeat(64) }
       await route.fulfill({ json: { data: order, checkout: { provider: 'ecpay', environment: 'stage', method: 'POST', action: checkoutMode === 'invalid' ? 'https://payment.ecpay.com.tw/Cashier/AioCheckOut/V5' : stage, fields } } })
     })
     // 完整攔截唯一官方 Stage action；原生 form 必須保留 POST 與相同交易欄位。
+    // 精確 Stage 攔截只核對原生 POST 與原交易欄位，再回應本機頁面。
     await page.route(stage, async (route) => {
       forms++
       assert.equal(route.request().method(), 'POST')
@@ -172,6 +183,7 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
       .allTextContents()
     assert.deepEqual(retainedLedger, ['保留'])
 
+    // 查詢回呼依模式注入未知、錯識別、失效或缺配送；成功終局只更新前端 fixture。
     await page.route(`${origin}/api/orders/*/ecpay/query`, async (route) => {
       queryPosts++
       assert.equal(route.request().method(), 'POST')
@@ -225,7 +237,7 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
     assert.equal(forms, 1)
     assert.equal(await page.getByRole('button', { name: /前往綠界測試付款/ }).count(), 0, '419 後重新確認身分不得恢復表單重試')
 
-    // 付款成功顯示待出貨且不再有結帳入口；配送操作由後續功能提供。
+    // 此情境核對付款終局、待出貨與結帳入口；實際配送另由 shipment suite 驗證。
     queryMode = 'paid'
     await page.getByRole('button', { name: '查詢付款結果', exact: true }).click()
     await page
@@ -289,6 +301,7 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
     console.log(`PASS：ECPay 真實來源 ${origin} 停用503與本人回站；首次及未提交表單重試／Stage重複拒絕回站只查原單／離頁換單及query失敗與419不重開／錯交易與缺出貨拒絕／終局與五寬。無連外、另建單或自動取消。`)
   } finally {
     // fixture 的遠端與詳情 routes 不影響真實清理 API，且不清除任何既有資料。
+    // 逐筆讀回真實原單，確認攔截期間未建立付款、出貨或其他庫存異動。
     for (const id of createdIds) {
       // 受控供應商畫面不能改動真實訂單、綁定、庫存或出貨。
       const actualResponse = await buyer.request.get(`/api/orders/${id}`)
@@ -296,10 +309,12 @@ export async function verifyEcpayCheckout({ page, buyer, origin, foreignOrderId,
       assert.equal(actual.status, 'awaiting_payment')
       assert.equal(actual.payment, null)
       assert.equal(actual.shipment, null)
+      // 按類型抽出真實庫存異動後，只取消本次建立而仍待付款的合成原單。
       assert.deepEqual(actual.stockLedger.map((entry) => entry.type), ['reserved'])
       const response = await buyer.request.post(`/api/orders/${id}/cancel`, { headers: { 'X-CSRF-TOKEN': session.csrfToken, Accept: 'application/json' } })
       assert.equal(response.status(), 200)
     }
+    // 最後解除本次事件監聽，避免後續測試沿用付款情境的計數器。
     page.off('pageerror', onError)
     page.off('request', onRequest)
   }

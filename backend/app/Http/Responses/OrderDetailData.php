@@ -56,6 +56,7 @@ final readonly class OrderDetailData implements JsonSerializable
             ])->all(),
             $payment,
             $anomalies,
+            // 只有顧客單擴充收件快照；配送資料沿用同次一致讀取的原紀錄。
             $order->recipient_name === null ? null : [
                 'name' => $order->recipient_name, 'address' => $order->recipient_address,
             ],
@@ -71,11 +72,11 @@ final readonly class OrderDetailData implements JsonSerializable
                 'recipient' => $this->recipient,
                 'shipment' => $this->shipment,
             ]) + [
-            'items' => $this->items,
-            'history' => $this->history,
-            'stockLedger' => $this->stockLedger,
-            'payment' => $this->payment,
-            'anomalies' => $this->anomalies,
-        ];
+                'items' => $this->items,
+                'history' => $this->history,
+                'stockLedger' => $this->stockLedger,
+                'payment' => $this->payment,
+                'anomalies' => $this->anomalies,
+            ];
     }
 }

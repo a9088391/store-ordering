@@ -76,9 +76,12 @@ final class MockPaymentController
 
         // 相同結果的重試取得原事件，早期版本的終局付款在此補建事件。
         $payment = DB::transaction(function () use ($paymentId, $decision, $notifications): PaymentData {
+            // 先鎖定原付款，讓終局決定與派送資格依資料庫目前狀態判斷。
             $row = $this->paymentRow($paymentId, lock: true);
             if ($row->status === 'pending') {
-                DB::table('payments')->where('payment_id', $paymentId)->update(['status' => $decision->value]);
+                DB::table('payments')
+                    ->where('payment_id', $paymentId)
+                    ->update(['status' => $decision->value]);
             } else {
                 abort_if($row->status !== $decision->value, 409);
             }
@@ -101,6 +104,7 @@ final class MockPaymentController
 
         // 只在終局排入；重送即新增一筆指向同一事件的待辦。
         $eventId = DB::transaction(function () use ($paymentId, $mode, $notifications): string {
+            // 先鎖定原付款，讓終局決定與派送資格依資料庫目前狀態判斷。
             $row = $this->paymentRow($paymentId, lock: true);
             abort_if($row->status === 'pending', 409);
             $eventId = $notifications->eventId(PaymentData::fromRow($row, $row->status));

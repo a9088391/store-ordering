@@ -14,6 +14,7 @@ const chrome = process.env.CHROME_PATH
 
 // 從原生標籤填寫登入表單；提交一次後由各情境確認畫面結果。
 async function submitLogin(page, email, password) {
+  // 依標籤填寫並透過原生按鈕提交，後續呼叫端自行等待可信結果。
   await page.getByLabel('帳號').fill(email)
   await page.getByLabel('密碼').fill(password)
   await page.getByRole('button', { name: '登入', exact: true }).click()
@@ -21,6 +22,7 @@ async function submitLogin(page, email, password) {
 
 // 等待所選門市的庫存到達，再核對兩個品項、單價與全部庫存欄位。
 async function expectInventory(page, coffee, cookies) {
+  // 先定位咖啡列並等指定數量出現，再進行完整欄位核對。
   const table = page.getByRole('table', { name: '門市庫存明細' })
   const coffeeRow = table
     .getByRole('row')
@@ -48,7 +50,7 @@ async function expectInventory(page, coffee, cookies) {
 async function expectInventoryBalances(page, coffeeOnHand, coffeeAvailable, cookiesOnHand, cookiesAvailable) {
   const table = page.getByRole('table', { name: '門市庫存明細' })
 
-  // 等待兩個商品指定的可售量都更新後，再讀取整張庫存表。
+  // 每個商品分別等待可售量更新，避免只讀到其中一筆已完成的刷新。
   for (const [name, available] of [
     ['濾掛咖啡', coffeeAvailable],
     ['燕麥餅乾', cookiesAvailable],
@@ -65,6 +67,7 @@ async function expectInventoryBalances(page, coffeeOnHand, coffeeAvailable, cook
     // 從列標題識別商品，讀取單價後的實存量及可售量。
     (entries) => entries.map((row) => [row.cells[0].textContent, row.cells[2].textContent, row.cells[3].textContent]),
   )
+  // 讀回原生儲存格後一次核對兩商品，區分實存與保留效果。
   assert.deepEqual(rows, [
     ['濾掛咖啡', String(coffeeOnHand), String(coffeeAvailable)],
     ['燕麥餅乾', String(cookiesOnHand), String(cookiesAvailable)],
@@ -74,6 +77,7 @@ async function expectInventoryBalances(page, coffeeOnHand, coffeeAvailable, cook
 // 確認桌機、手機及斷點兩側都沒有水平溢位，資料也留在各自欄位內。
 async function expectReadableTable(page) {
   for (const width of [320, 390, 480, 481, 1280]) {
+    // 每個寬度都重新設定 viewport，再以 DOM 尺寸斷言可讀範圍。
     await page.setViewportSize({ width, height: 800 })
 
     // 讀取實際生效的尺寸與每個表格欄位的內容寬度。
@@ -94,6 +98,7 @@ async function expectReadableTable(page) {
 // 核對五種寬度下的工作區；需橫捲的原生表格由當地容器承接。
 async function expectOrderLayout(page) {
   for (const width of [320, 390, 480, 481, 1280]) {
+    // 逐寬度量測面板與控制項，以實際邊界確認操作區仍可見。
     await page.setViewportSize({ width, height: 900 })
 
     // 檢查整頁、面板及每個表單控制項的實際位置。
@@ -117,12 +122,14 @@ async function expectOrderLayout(page) {
     assert.equal(measured.width, width)
     assert.equal(measured.content, width)
     assert.ok(measured.panel.left >= 0 && measured.panel.right <= width)
+    // 逐一檢查控制項邊界，表格內控制項沿用上方局部捲動容器界線。
     assert.equal(measured.controls.every(({ left, right }) => left >= 0 && right <= width), true)
   }
 }
 
 // 每個入口都用工作區的實際導覽，確認使用者看到的是目標頁面。
 async function navigateWorkspace(page, name) {
+  // 先從工作區導覽觸發，再等對應標題出現，不只檢查點擊已完成。
   const nav = page.getByRole('navigation', { name: '工作區' })
   await nav.getByRole('button', { name, exact: true }).click()
   await page.getByRole('heading', { name, exact: true }).waitFor()
@@ -130,12 +137,14 @@ async function navigateWorkspace(page, name) {
 
 // 從庫存或清單開啟獨立建單頁，復原待辦也只切換頁面，不送出。
 async function openCreate(page, button = '建立訂單') {
+  // 使用目前可見的建立入口，直到建立頁已掛載才交給後續欄位操作。
   await page.getByRole('button', { name: button, exact: true }).click()
   await page.getByRole('heading', { name: '建立訂單', exact: true }).waitFor()
 }
 
 // 使用同一登入會話的唯讀 API 檢查非顯示頁的庫存，保持詳情待確認狀態。
 async function expectStockReadback(context, coffeeOnHand, coffeeAvailable, cookiesOnHand, cookiesAvailable) {
+  // 使用原會話直接讀取指定門市，不觸發頁面導覽或任何業務寫入。
   const response = await context.request.get('/api/stores/1/inventory?page=1', {
     headers: { Accept: 'application/json' },
     maxRedirects: 0,
@@ -152,26 +161,33 @@ async function expectStockReadback(context, coffeeOnHand, coffeeAvailable, cooki
 // 表格每列取異動類別、品項及數量，保留原先的整筆保留與釋放斷言。
 async function stockLedger(detail) {
   const table = detail.getByRole('table', { name: '庫存異動紀錄' })
+  // 從表格列、儲存格及前三欄位依序擷取文字，內層回呼只做顯示值對照。
   return table
     .locator('tbody tr')
     .evaluateAll((rows) => (
       // 時間另由歷程呈現，這裡逐欄比對異動效果。
-      rows.map((row) => Array.from(row.cells).slice(0, 3).map((cell) => cell.textContent.trim()))
+      rows.map((row) => Array
+        .from(row.cells)
+        .slice(0, 3)
+        .map((cell) => cell.textContent.trim()))
     ))
 }
 
 // 確認 HQ 長付款識別與終局派送控制在手機及桌機面板內可讀、可操作。
 async function expectPaymentPanelLayout(page, paymentId) {
   const panel = page.getByRole('region', { name: '總部模擬付款' })
+  // 每個寬度都核對目前付款識別、面板與操作按鈕，不以其他短識別替代。
   for (const width of [320, 390, 480, 481, 1280]) {
     await page.setViewportSize({ width, height: 900 })
 
     // 檢查面板、識別文字與操作按鈕的實際邊界及文字換行。
     const measured = await panel.evaluate((element, expectedId) => {
+      // 共用邊界擷取回呼供面板及按鈕核對，再精確找出指定付款識別。
       const bounds = (node) => {
         const rect = node.getBoundingClientRect()
         return { left: rect.left, right: rect.right }
       }
+      // 只量測指定付款識別，避免另一列較短的文字掩蓋溢位。
       const identifier = Array.from(element.querySelectorAll('.payment-id'))
         .find((node) => node.textContent === expectedId)
       return {
@@ -186,12 +202,14 @@ async function expectPaymentPanelLayout(page, paymentId) {
     assert.equal(measured.content, width)
     assert.ok(measured.panel.left >= 0 && measured.panel.right <= width)
     assert.equal(measured.identifierFits, true)
+    // 逐按鈕核對左右邊界，確認所有派送控制仍位於 viewport。
     assert.equal(measured.controls.every(({ left, right }) => left >= 0 && right <= width), true)
   }
 }
 
 // 以同一登入會話輪詢唯讀訂單詳情，直到背景通知套用到終局。
 async function waitForOrderStatus(context, orderId, status) {
+  // 以期限限制唯讀輪詢，只有指定終局可提早結束。
   const deadline = Date.now() + 8000
   let order
   while (Date.now() < deadline) {
@@ -208,12 +226,14 @@ async function waitForOrderStatus(context, orderId, status) {
     // 以短間隔輪詢已提交的背景工作，不以固定延遲推定完成。
     await new Promise((resolve) => setTimeout(resolve, 250))
   }
+  // 到期仍未得到目標終局即保留斷言失敗，不把輪詢完成當成成功。
   assert.equal(order?.status, status)
   return order
 }
 
 // 驗證登出後的登入表單可用，且重載不會再顯示上一位使用者的庫存。
 async function expectLogout(page) {
+  // 實際登出並重載，兩次都確認沒有前個帳號的表格內容。
   await page.getByRole('button', { name: '登出' }).click()
   await page.getByRole('heading', { name: '登入', exact: true }).waitFor()
   assert.equal(await page.getByRole('table').count(), 0)
@@ -224,6 +244,7 @@ async function expectLogout(page) {
 
 // 保留實際付款操作及完整回應，只置換付款識別以驗證前端拒收。
 async function fulfillPaymentIdentity(route, identity) {
+  // 先讓真實請求完成，再只替換付款識別以隔離前端綁定驗證。
   const response = await route.fetch()
   assert.equal(response.status(), 200)
   const payload = await response.json()
@@ -231,6 +252,7 @@ async function fulfillPaymentIdentity(route, identity) {
   await route.fulfill({ status: response.status(), json: payload })
 }
 
+// 記錄本次會產生的操作、單號及安全診斷素材，不輸出會話本文。
 let phase = '啟動本機 Chrome'
 let browser
 const fixturePasswords = []
@@ -247,6 +269,7 @@ let dispatchPaymentId
 let paymentStartPostCount = 0
 let paymentQueryPostCount = 0
 
+// 只啟動本機 Chrome 與目前隔離來源 context，所有後續導覽沿用同一 origin。
 try {
   browser = await chromium.launch({ executablePath: chrome })
   const context = await browser.newContext({ baseURL: origin })
@@ -292,6 +315,7 @@ try {
   await page.keyboard.press('Tab')
   // 由 DOM 檢查焦點是否走到第一個欄位，並套用可見的焦點樣式。
   const focused = await page.getByLabel('帳號').evaluate(
+    // 在瀏覽器內核對欄位的原生焦點與實際外框樣式。
     (input) => input.matches(':focus-visible') && getComputedStyle(input).outlineStyle === 'solid',
   )
   assert.equal(focused, true)
@@ -336,6 +360,7 @@ try {
   await expectReadableTable(page)
 
   // 留下每次實際送出的本文，以逐字確認恢復時沒有換鍵或改內容。
+  // 只記錄同來源建單 POST；本文及操作鍵用來核對首次與明確重送完全相同。
   page.on('request', (request) => {
     if (request.url() === `${origin}/api/orders` && request.method() === 'POST') {
       orderSubmissions++
@@ -346,17 +371,20 @@ try {
   })
   // 第一個 POST 由真實 API 執行並回傳 201，測試只丟棄送回頁面的回應。
   const interceptOriginalOrderPosts = async (route) => {
+    // 非建單 POST 不注入；依明確送出次數安排一次故障，禁止隱性重送通過。
     if (route.request().method() !== 'POST') return route.continue()
     orderPostCount++
     if (orderPostCount === 1) {
       const committed = await route.fetch()
       assert.equal(committed.status(), 201)
+      // 第一次請求由真實 API 提交，再核對原單與價格快照後丟棄回應。
       const created = (await committed.json()).data
       assert.equal(Number.isSafeInteger(created.id) && created.id > 0, true)
       committedOrderId = created.id
       assert.equal(created.storeId, 1)
       assert.equal(created.status, 'awaiting_payment')
       assert.equal(created.total, 150)
+      // 逐品項抽取名稱、數量及價格欄位，對照首次建立的完整快照。
       assert.deepEqual(created.items.map(({ name, quantity, unitPrice, subtotal }) => ({
         name, quantity, unitPrice, subtotal,
       })), [
@@ -364,7 +392,10 @@ try {
         { name: '燕麥餅乾', quantity: 1, unitPrice: 60, subtotal: 60 },
       ])
       // 提交仍在等回應時，不能切店、不應離開建立頁或重新登入。
-      await page.getByRole('status').filter({ hasText: '正在確認訂單…' }).waitFor()
+      await page
+        .getByRole('status')
+        .filter({ hasText: '正在確認訂單…' })
+        .waitFor()
       assert.equal(await page.getByLabel('門市', { exact: true }).isEnabled(), false)
       assert.equal(await page.getByRole('button', { name: '← 返回訂單清單', exact: true }).isEnabled(), false)
       assert.equal(await page.getByRole('button', { name: '登出', exact: true }).isEnabled(), false)
@@ -384,6 +415,7 @@ try {
       // 以真實成功回應為底改成空異動清單，確認缺少明細時不會誤判為完成。
       const committed = await route.fetch()
       assert.equal(committed.status(), 200)
+      // 第三次以真實重送結果為底，只清空異動資料來測試不完整成功回應。
       const payload = await committed.json()
       assert.equal(payload.data.id, committedOrderId)
       assert.equal(payload.data.stockLedger.length, 2)
@@ -400,9 +432,12 @@ try {
   await page.route(`${origin}/api/orders`, interceptOriginalOrderPosts)
 
   await page.getByRole('button', { name: '建立訂單', exact: true }).click()
-  await page.getByRole('status').filter({
-    hasText: '建立結果尚未確認。請使用原內容確認同一筆訂單。',
-  }).waitFor()
+  await page
+    .getByRole('status')
+    .filter({
+      hasText: '建立結果尚未確認。請使用原內容確認同一筆訂單。',
+    })
+    .waitFor()
   const firstBody = orderRequestBodies[0]
   assert.equal(typeof firstBody, 'string')
   const firstDraft = JSON.parse(firstBody)
@@ -410,6 +445,7 @@ try {
   assert.equal(firstDraft.storeId, 1)
   assert.equal(typeof firstDraft.operationKey, 'string')
   assert.notEqual(firstDraft.operationKey, '')
+  // 僅抽取數量與商品識別核對原本文，不重新組成另一份提交內容。
   assert.deepEqual(firstDraft.items.map(({ quantity }) => quantity), [2, 1])
   assert.equal(new Set(firstDraft.items.map(({ productId }) => productId)).size, 2)
   // 後續重載及身分切換也會核對沒有自動重送。
@@ -417,7 +453,10 @@ try {
 
   // 返回清單仍能回到原操作；當前畫面不渲染建立表單或詳情。
   await page.getByRole('button', { name: '← 返回訂單清單', exact: true }).click()
-  await page.getByRole('status').filter({ hasText: '此門市有一筆待確認的訂單。' }).waitFor()
+  await page
+    .getByRole('status')
+    .filter({ hasText: '此門市有一筆待確認的訂單。' })
+    .waitFor()
   assert.equal(await page.locator('#create-order-heading, #order-detail-heading').count(), 0)
   await openCreate(page, '查看待確認訂單')
   await page.getByRole('button', { name: '確認同一筆訂單', exact: true }).waitFor()
@@ -436,6 +475,7 @@ try {
   phase = '驗證總部登出與重載'
   await expectLogout(page)
 
+  // 每位店員分別登入及登出，確認工作區與門市資料不跨身分沿用。
   // 兩店店員都沒有門市切換控制，且只能讀取自己門市的庫存。
   for (const [email, name, coffee, cookies] of [
     [emails[1], '台北門市', 12, 3],
@@ -462,8 +502,12 @@ try {
       await page.getByLabel('商品', { exact: true }).selectOption({ label: '濾掛咖啡' })
       await page.getByRole('button', { name: '新增品項', exact: true }).click()
       await page.getByLabel('數量（濾掛咖啡）', { exact: true }).fill('1')
+      // 依實際建立後的標題抽取單號，不用測試預設 ID 推定付款目標。
       await page.getByRole('button', { name: '建立訂單', exact: true }).click()
-      await page.getByRole('status').filter({ hasText: /^已確認訂單 #[0-9]+。$/ }).waitFor()
+      await page
+        .getByRole('status')
+        .filter({ hasText: /^已確認訂單 #[0-9]+。$/ })
+        .waitFor()
       const paymentOrderHeading = page.locator('#order-detail-heading')
       paymentOrderId = Number((await paymentOrderHeading.innerText()).replace('訂單 #', ''))
       assert.equal(Number.isSafeInteger(paymentOrderId) && paymentOrderId > 0, true)
@@ -482,20 +526,24 @@ try {
       const refreshSequence = []
       // 記錄其他讀取發出的時點，以及安全回讀收到回應的時點。
       const recordPaymentRefresh = (request) => {
+        // 唯讀清單與庫存請求只記錄路徑，避免把其他 HTTP 事件誤當刷新。
         const path = new URL(request.url()).pathname
         if (request.method() === 'GET' && refreshPaths.includes(path)) refreshSequence.push(path)
       }
       const recordPaymentReadback = (response) => {
+        // 另記詳情回應完成時點，與上述發出時點共同核對先回讀再刷新。
         if (response.url() === `${origin}${paymentDetailPath}`) refreshSequence.push(paymentDetailPath)
       }
       page.on('request', recordPaymentRefresh)
       page.on('response', recordPaymentReadback)
 
       // 記錄店員實際送出的次數，防止未知回應造成背景重送。
+      // 只累計原付款入口的 POST，讓手動後續操作與自動重送可被區分。
       page.on('request', (request) => {
         if (request.url() === paymentStartPath && request.method() === 'POST') paymentStartPostCount++
       })
       // 先由真實 API 建立固定付款，再丟棄回應以走到前端安全回讀。
+      // 只讓原付款 POST 真正提交，再丟棄一次回應以進入未知結果恢復。
       await page.route(paymentStartPath, async (route) => {
         if (route.request().method() !== 'POST') return route.continue()
         const committed = await route.fetch()
@@ -511,6 +559,7 @@ try {
         await route.abort()
       })
       // 先註冊等待再按下付款，確認兩個後續讀取皆已發出。
+      // 先對每個刷新路徑註冊精確 GET 觀察回呼，再與按鈕操作一起等待。
       const refreshes = refreshPaths.map((path) => page.waitForRequest((request) => (
         request.method() === 'GET' && new URL(request.url()).pathname === path
       )))
@@ -518,9 +567,12 @@ try {
       page.off('request', recordPaymentRefresh)
       page.off('response', recordPaymentReadback)
       assert.equal(refreshSequence[0], paymentDetailPath)
-      await page.getByRole('status').filter({
-        hasText: '付款操作結果尚未確認。同一筆付款仍在處理中。可查看待處理原因或手動查詢付款結果。',
-      }).waitFor()
+      await page
+        .getByRole('status')
+        .filter({
+          hasText: '付款操作結果尚未確認。同一筆付款仍在處理中。可查看待處理原因或手動查詢付款結果。',
+        })
+        .waitFor()
       assert.match(paymentId, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i)
       assert.equal(await page.getByText(paymentId, { exact: true }).count(), 1)
       assert.equal(paymentStartPostCount, 1)
@@ -543,7 +595,10 @@ try {
   await confirmation.waitFor()
   assert.equal(orderPostCount, 1)
   await confirmation.click()
-  await page.getByRole('status').filter({ hasText: '登入狀態已更新。' }).waitFor()
+  await page
+    .getByRole('status')
+    .filter({ hasText: '登入狀態已更新。' })
+    .waitFor()
   await navigateWorkspace(page, '訂單清單')
   await openCreate(page, '查看待確認訂單')
   await page.getByRole('button', { name: '確認同一筆訂單', exact: true }).waitFor()
@@ -554,12 +609,16 @@ try {
 
   // 後端已提交重送，但不完整的回應不得被當成確認，也不得清掉原始待辦。
   await confirmation.click()
-  await page.getByRole('status').filter({
-    hasText: '建立結果尚未確認。請使用原內容確認同一筆訂單。',
-  }).waitFor()
+  await page
+    .getByRole('status')
+    .filter({
+      hasText: '建立結果尚未確認。請使用原內容確認同一筆訂單。',
+    })
+    .waitFor()
   await confirmation.waitFor()
   assert.equal(orderPostCount, 3)
   assert.equal(orderRequestBodies[2], orderRequestBodies[0])
+  // 在頁面內只擷取本案待確認本文鍵，核對缺漏回應沒有清掉原操作。
   const retainedPending = await page.evaluate(() => (
     Object.entries(sessionStorage).filter(([key]) => key.startsWith('store-ordering:pending-order:'))
   ))
@@ -574,6 +633,7 @@ try {
   await page.getByRole('button', { name: '確認同一筆訂單', exact: true }).waitFor()
   assert.equal(orderPostCount, 3)
   assert.deepEqual(
+    // 重載後再次讀取相同鍵集合，與原字串比較以排除另建操作。
     await page.evaluate(() => (
       Object.entries(sessionStorage).filter(([key]) => key.startsWith('store-ordering:pending-order:'))
     )),
@@ -582,6 +642,7 @@ try {
 
   // 再次明確確認後才接受未修改的真實 200，並比對原始建立回應中的單號。
   await page.unroute(`${origin}/api/orders`)
+  // 先綁定原建單 POST 的成功回應，再由人工按鈕確認同一筆重送。
   const replayResponsePromise = page.waitForResponse((response) => (
     response.url() === `${origin}/api/orders` && response.request().method() === 'POST'
   ))
@@ -593,7 +654,10 @@ try {
   assert.equal(orderId, committedOrderId)
   assert.equal(orderRequestBodies[3], orderRequestBodies[0])
   assert.equal(replayedOrder.total, 150)
-  await page.getByRole('status').filter({ hasText: `已確認訂單 #${orderId}。` }).waitFor()
+  await page
+    .getByRole('status')
+    .filter({ hasText: `已確認訂單 #${orderId}。` })
+    .waitFor()
 
   // 訂單保留只減少可售量，實存仍維持原數字；明細顯示後端價格快照及歷程。
   await page.getByRole('heading', { name: `訂單 #${orderId}`, exact: true }).waitFor()
@@ -603,6 +667,7 @@ try {
   await detail.getByText('TWD 150', { exact: true }).waitFor()
   const items = detail.getByRole('table', { name: '訂購明細' })
   // 核對明細表的數量、單價及小計，確認使用建立當時的後端快照。
+  // 逐列及逐格讀取明細文字，回呼保留表格原順序以核對價格快照。
   assert.deepEqual(await items.locator('tbody tr').evaluateAll((rows) => (
     rows.map((row) => Array.from(row.cells, (cell) => cell.textContent.trim()))
   )), [
@@ -619,9 +684,13 @@ try {
   await page.getByRole('button', { name: '← 返回訂單清單', exact: true }).click()
 
   // 以台北日期區間、狀態及單號篩選，避免歷史資料影響結果數量。
+  // 用台北時區拆出建立日期，再組成含起點、不含隔日終點的查詢範圍。
   const dateParts = Object.fromEntries(new Intl.DateTimeFormat('en', {
     timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(new Date(replayedOrder.createdAt)).map(({ type, value }) => [type, value]))
+  })
+    .formatToParts(new Date(replayedOrder.createdAt))
+    // 依 Intl 的欄位名稱保留台北日期組件，避免靠文字位置拆日期。
+    .map(({ type, value }) => [type, value]))
   const fromDate = `${dateParts.year}-${dateParts.month}-${dateParts.day}`
   const nextDate = new Date(Date.UTC(Number(dateParts.year), Number(dateParts.month) - 1, Number(dateParts.day) + 1))
   const toDate = [nextDate.getUTCFullYear(), String(nextDate.getUTCMonth() + 1).padStart(2, '0'),
@@ -642,6 +711,7 @@ try {
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   // 確認鍵盤聚焦的原生查詢按鈕顯示可見外框。
+  // 在頁面中同時核對原按鈕、可見焦點與實際外框，不以程式呼叫 focus 代替。
   assert.equal(await viewOrder.evaluate((button) => (
     button === document.activeElement
       && button.matches(':focus-visible')
@@ -651,6 +721,7 @@ try {
   const orderHeading = page.getByRole('heading', { name: `訂單 #${orderId}`, exact: true })
   await orderHeading.waitFor()
   // 開啟詳情後確認焦點移至訂單標題，並保留可見外框。
+  // 標題及其焦點樣式分開斷言，確認詳情掛載後鍵盤位置已轉移。
   assert.equal(await orderHeading.evaluate((heading) => heading === document.activeElement), true)
   assert.equal(await orderHeading.evaluate((heading) => (
     heading.matches(':focus-visible') && getComputedStyle(heading).outlineStyle === 'solid'
@@ -660,6 +731,7 @@ try {
   assert.equal(await page.locator('#create-order-heading, #order-list-heading').count(), 0)
   await page.getByRole('button', { name: '← 返回訂單清單', exact: true }).click()
   const listHeading = page.getByRole('heading', { name: '訂單清單', exact: true })
+  // 返回後只檢查清單標題焦點，接著逐欄核對先前套用條件仍在。
   assert.equal(await listHeading.evaluate((heading) => document.activeElement === heading), true)
   assert.equal(await page.getByLabel('訂單編號', { exact: true }).inputValue(), String(orderId))
   assert.equal(await page.getByLabel('訂單狀態', { exact: true }).inputValue(), 'awaiting_payment')
@@ -671,6 +743,7 @@ try {
   await page.getByRole('button', { name: '新增品項', exact: true }).click()
   const submissionsBeforeCancel = orderSubmissions
   await page.getByRole('button', { name: '取消', exact: true }).click()
+  // 取消未送出草稿後核對焦點回清單，並與提交計數比對沒有建單。
   assert.equal(await listHeading.evaluate((heading) => document.activeElement === heading), true)
   assert.equal(await page.getByLabel('訂單編號', { exact: true }).inputValue(), String(orderId))
   assert.equal(orderSubmissions, submissionsBeforeCancel)
@@ -678,8 +751,14 @@ try {
 
   // 取消後回讀同一訂單與庫存，確認歷程加入取消及釋放紀錄。
   await page.getByRole('button', { name: '取消訂單', exact: true }).click()
-  await page.getByRole('status').filter({ hasText: '已取消訂單。' }).waitFor()
-  await detail.locator('.detail-title').getByText('已取消', { exact: true }).waitFor()
+  await page
+    .getByRole('status')
+    .filter({ hasText: '已取消訂單。' })
+    .waitFor()
+  await detail
+    .locator('.detail-title')
+    .getByText('已取消', { exact: true })
+    .waitFor()
   assert.deepEqual(await historyStatuses.allTextContents(), ['待付款', '已取消'])
   assert.deepEqual(await stockLedger(detail), [
     ['保留', '濾掛咖啡', '2'], ['保留', '燕麥餅乾', '1'],
@@ -707,6 +786,7 @@ try {
   await pendingPaymentRow.getByText('付款失敗', { exact: true }).waitFor()
   const decisionFeedback = paymentPanel.getByRole('status').filter({ hasText: '已重新讀取付款狀態：付款失敗。' })
   await decisionFeedback.waitFor()
+  // 決定後以結果文字的原生焦點驗證回饋可由鍵盤讀到。
   assert.equal(await decisionFeedback.evaluate((element) => element === document.activeElement), true)
   assert.equal(await pendingPaymentRow.getByRole('button', { name: '決定成功', exact: true }).count(), 0)
   assert.equal(await pendingPaymentRow.getByRole('button', { name: '決定失敗', exact: true }).count(), 0)
@@ -728,6 +808,7 @@ try {
   // 初次讀取尚無已知識別，單元素 UUID 陣列也必須被回應驗證拒收。
   phase = '驗證首次讀取拒絕陣列付款識別'
   const paymentDetailUrl = `${origin}/api/orders/${paymentOrderId}`
+  // 只改第一次 GET 的付款識別型別，後續唯讀重試仍取真實原單。
   await page.route(paymentDetailUrl, (route) => fulfillPaymentIdentity(route, [paymentId]), { times: 1 })
   await paymentOrderButton.click()
   const paymentDetail = page.getByRole('region', { name: `訂單 #${paymentOrderId}` })
@@ -738,6 +819,7 @@ try {
   await retryDetail.click()
   await paymentDetail.getByText(paymentId, { exact: true }).waitFor()
   const paymentQueryPath = `${paymentDetailUrl}/payment/query`
+  // 只統計目前原單的付款查詢 POST，不把庫存或清單 GET 算入。
   page.on('request', (request) => {
     if (request.url() === paymentQueryPath && request.method() === 'POST') paymentQueryPostCount++
   })
@@ -745,6 +827,7 @@ try {
   // 重試按鈕已移除，從詳情標題開始驗證付款操作的鍵盤順序。
   await paymentDetail.getByRole('heading', { name: `訂單 #${paymentOrderId}`, exact: true }).focus()
   await page.keyboard.press('Tab')
+  // 移除重試按鈕後從標題走 Tab，以實際 DOM 焦點與外框驗證下一個操作。
   assert.equal(await queryButton.evaluate((button) => (
     button === document.activeElement
       && button.matches(':focus-visible')
@@ -754,12 +837,15 @@ try {
   // 測試注入首次人工查詢與自動回讀失敗，將實際同步延後到兩個讀取完成。
   phase = '驗證付款晚於首次詳情回讀，手動重試更新清單與庫存'
   let queryCsrf
+  // 只保存本次原付款查詢所用 token，再丟棄回應；後續由同會話驅動真實晚到結算。
   await page.route(paymentQueryPath, async (route) => {
     queryCsrf = (await route.request().allHeaders())['x-csrf-token']
     await route.abort()
   }, { times: 1 })
+  // 單次中斷詳情回讀，讓畫面保留未知結果及手動唯讀重試。
   await page.route(paymentDetailUrl, (route) => route.abort(), { times: 1 })
   // 只等待單號篩選的實際清單讀取及本店庫存，確認付款仍未結算。
+  // 只接受原單篩選的清單回應，避免其他背景清單刷新提早滿足等待。
   const pendingList = page.waitForResponse((response) => {
     const url = new URL(response.url())
     return url.pathname === '/api/orders' && url.searchParams.get('orderNumber') === String(paymentOrderId)
@@ -772,6 +858,7 @@ try {
   assert.equal((await listBeforeSettlement.json()).data[0]?.status, 'processing')
   // 濾掛咖啡仍保留一份，驗證回應是結算前的庫存。
   const { data: pendingInventory } = await stockBeforeSettlement.json()
+  // 以商品名稱尋找原咖啡列，核對結算前的有效保留仍在。
   assert.equal(pendingInventory.find((item) => item.name === '濾掛咖啡')?.available, 11)
   await detailReadError.waitFor()
   await expectStockReadback(context, 12, 11, 3, 3)
@@ -790,7 +877,10 @@ try {
   // 只重讀詳情即可顯示同一付款的終局與釋放後庫存，畫面未再送付款 POST。
   await retryDetail.click()
   await paymentDetail.getByText(paymentId, { exact: true }).waitFor()
-  await paymentDetail.getByRole('status').filter({ hasText: '已回讀目前訂單狀態：付款失敗。' }).waitFor()
+  await paymentDetail
+    .getByRole('status')
+    .filter({ hasText: '已回讀目前訂單狀態：付款失敗。' })
+    .waitFor()
   await expectStockReadback(context, 12, 12, 3, 3)
   assert.equal(paymentQueryPostCount, 1)
   assert.equal(paymentStartPostCount, 1)
@@ -810,6 +900,7 @@ try {
   await page.getByRole('button', { name: '← 返回訂單清單', exact: true }).click()
   const readGate = Promise.withResolvers()
   // 先暫停再中斷本次 GET，分開驗證讀取中與讀取失敗。
+  // 等測試明確釋放屏障後才中斷 GET，將載入中與失敗狀態分開觀察。
   await page.route(paymentDetailUrl, async (route) => {
     await readGate.promise
     await route.abort()
@@ -817,7 +908,10 @@ try {
   const paymentConfirmation = paymentDetail.getByRole('status').filter({ hasText: '已確認付款' })
   try {
     await paymentOrderButton.click()
-    await paymentDetail.getByRole('status').filter({ hasText: '正在讀取訂單詳情…' }).waitFor()
+    await paymentDetail
+      .getByRole('status')
+      .filter({ hasText: '正在讀取訂單詳情…' })
+      .waitFor()
     assert.equal(await paymentConfirmation.count(), 0)
   } finally {
     // 即使斷言失敗也釋放攔截，避免留下等待中的 GET。
@@ -834,14 +928,17 @@ try {
   // 終局查詢及兩次回讀都換成與原識別不同的 UUID，確認讀取失敗後仍保有原識別。
   phase = '驗證人工查詢後連續回讀仍拒絕不同付款識別'
   const wrongPaymentId = `${paymentId[0] === '0' ? '1' : '0'}${paymentId.slice(1)}`
+  // 原查詢與兩次 GET 都替換為同一錯識別；單次回呼只轉交受控回應 helper。
   await page.route(paymentQueryPath, (route) => fulfillPaymentIdentity(route, wrongPaymentId), { times: 1 })
   await page.route(paymentDetailUrl, (route) => fulfillPaymentIdentity(route, wrongPaymentId), { times: 2 })
+  // 精確等待這次付款查詢 POST，不能拿任一詳情 GET 當成已操作。
   const repeatedQuery = page.waitForResponse((response) => (
     response.url() === paymentQueryPath && response.request().method() === 'POST'
   ))
   await paymentDetail.getByRole('button', { name: '查詢付款結果', exact: true }).click()
   assert.equal((await repeatedQuery).status(), 200)
   await detailReadError.waitFor()
+  // 僅接受原單詳情 URL 的回應，確認第二次拒收仍經過實際讀取。
   const rejectedRetry = page.waitForResponse((response) => response.url() === paymentDetailUrl)
   await retryDetail.click()
   assert.equal((await rejectedRetry).status(), 200)
@@ -851,7 +948,10 @@ try {
   // 原識別的真實回應仍可恢復詳情，查詢不會重送或重複釋放庫存。
   await retryDetail.click()
   await paymentDetail.getByText(paymentId, { exact: true }).waitFor()
-  await paymentDetail.getByRole('status').filter({ hasText: '已回讀目前訂單狀態：付款失敗。' }).waitFor()
+  await paymentDetail
+    .getByRole('status')
+    .filter({ hasText: '已回讀目前訂單狀態：付款失敗。' })
+    .waitFor()
   assert.equal(await paymentDetail.getByText('付款失敗', { exact: true }).count(), 3)
   assert.equal(paymentQueryPostCount, 3)
   assert.equal(paymentStartPostCount, 1)
@@ -865,6 +965,7 @@ try {
   await openCreate(page)
   await page.getByLabel('商品', { exact: true }).selectOption({ label: '濾掛咖啡' })
   await page.getByRole('button', { name: '新增品項', exact: true }).click()
+  // 先註冊下一筆真實建單 POST，再讀取新單號核對回饋隔離。
   const replacementResponse = page.waitForResponse((response) => (
     response.url() === `${origin}/api/orders` && response.request().method() === 'POST'
   ))
@@ -879,7 +980,10 @@ try {
 
   // 先取消新建測試訂單並核對庫存恢復，再檢查剛才記錄的付款回饋。
   await replacementDetail.getByRole('button', { name: '取消訂單', exact: true }).click()
-  await replacementDetail.locator('.detail-title').getByText('已取消', { exact: true }).waitFor()
+  await replacementDetail
+    .locator('.detail-title')
+    .getByText('已取消', { exact: true })
+    .waitFor()
   await navigateWorkspace(page, '門市庫存')
   await expectInventoryBalances(page, 12, 12, 3, 3)
   assert.deepEqual(replacementFeedback, [`已確認訂單 #${replacementOrderId}。`])
@@ -889,7 +993,10 @@ try {
   await openCreate(page)
   const freshCreate = page.getByRole('region', { name: '建立訂單', exact: true })
   await freshCreate.getByText('尚未新增品項。', { exact: true }).waitFor()
-  assert.equal(await freshCreate.getByRole('status').filter({ hasText: '已確認訂單' }).count(), 0)
+  assert.equal(await freshCreate
+    .getByRole('status')
+    .filter({ hasText: '已確認訂單' })
+    .count(), 0)
   assert.equal(await freshCreate.getByRole('button', { name: '建立訂單', exact: true }).isEnabled(), false)
   assert.equal(orderSubmissions, submittedBeforeNewDraft)
 
@@ -911,6 +1018,7 @@ try {
   })
   assert.equal(inventoryResponse.status(), 200)
   const inventoryBeforeDispatch = (await inventoryResponse.json()).data
+  // 分別按商品名稱找出建立 fixture 前的庫存，後續核對恢復為同一數量。
   const coffee = inventoryBeforeDispatch.find(({ name }) => name === '濾掛咖啡')
   const cookies = inventoryBeforeDispatch.find(({ name }) => name === '燕麥餅乾')
   assert.ok(coffee?.available > 0)
@@ -954,6 +1062,7 @@ try {
   const dispatchBodies = []
   let fixtureQueryCount = 0
   // 計算派送 POST 以驗證人工重送，並確認付款查詢 POST 未介入通知結算。
+  // 只記原通知的派送本文；另外計數付款查詢，排除查詢介入背景結算。
   page.on('request', (request) => {
     if (request.url() === dispatchEndpoint && request.method() === 'POST') {
       dispatchBodies.push(JSON.parse(request.postData()))
@@ -973,6 +1082,7 @@ try {
   await expectPaymentPanelLayout(page, dispatchPaymentId)
 
   // 延遲派送需收到真實 202 並明確顯示排入佇列，不宣稱通知已送達。
+  // 先觀察原派送入口的 POST，再以鍵盤明確選取延遲派送。
   const delayedResponsePromise = page.waitForResponse((response) => (
     response.url() === dispatchEndpoint && response.request().method() === 'POST'
   ))
@@ -980,6 +1090,7 @@ try {
   const delayedButton = dispatchRow.getByRole('button', { name: '延遲 60 秒送出', exact: true })
   await immediateButton.focus()
   await page.keyboard.press('Tab')
+  // 以原生焦點、可見焦點及外框三條件確認 Tab 到達延遲按鈕。
   assert.equal(await delayedButton.evaluate((button) => (
     button === document.activeElement
       && button.matches(':focus-visible')
@@ -996,6 +1107,7 @@ try {
     hasText: `通知事件 ${delayedDispatch.eventId} 已排入 60 秒後派送佇列。`,
   })
   await delayedFeedback.waitFor()
+  // 延遲派送完成後，回饋元素應接收焦點，狀態仍以佇列回應描述。
   assert.equal(await delayedFeedback.evaluate((element) => element === document.activeElement), true)
   const orderAfterDelayResponse = await context.request.get(`/api/orders/${dispatchOrderId}`, {
     headers: { Accept: 'application/json' },
@@ -1006,6 +1118,7 @@ try {
 
   // 讓真正成功排入的立即重送遺失瀏覽器回應，確認畫面保留未知狀態且不自動再送。
   let lostDispatch
+  // 讓真實派送成功排入後才丟棄回應，保持事件不變以驗證未知結果。
   await page.route(dispatchEndpoint, async (route) => {
     const response = await route.fetch()
     assert.equal(response.status(), 202)
@@ -1018,6 +1131,7 @@ try {
     hasText: '通知派送結果尚未確認，可能已排入佇列。',
   })
   await unknownDispatchFeedback.waitFor()
+  // 未知回饋也必須接收焦點；此處不推定通知是否已到達。
   assert.equal(await unknownDispatchFeedback.evaluate((element) => element === document.activeElement), true)
   assert.equal(dispatchBodies.length, 2)
   assert.equal(dispatchBodies[1].mode, 'immediate')
@@ -1026,6 +1140,7 @@ try {
   assert.equal(fixtureQueryCount, 0)
 
   // 只有再按一次立即重送後才送第二次該操作，回應仍須指向原事件。
+  // 再次人工操作前註冊原端點 POST，只接受本次明確重送的回應。
   const immediateResponsePromise = page.waitForResponse((response) => (
     response.url() === dispatchEndpoint && response.request().method() === 'POST'
   ))
@@ -1043,11 +1158,13 @@ try {
     hasText: `通知事件 ${delayedDispatch.eventId} 已排入立即派送佇列。`,
   })
   await immediateFeedback.waitFor()
+  // 立即派送的已確認佇列回饋同樣接收焦點，不能只核對事件字串。
   assert.equal(await immediateFeedback.evaluate((element) => element === document.activeElement), true)
 
   const dispatchedOrder = await waitForOrderStatus(context, dispatchOrderId, 'failed')
   assert.equal(dispatchedOrder.payment.id, dispatchPaymentId)
   assert.equal(dispatchedOrder.payment.status, 'failed')
+  // 分別篩選終局與各異動類型，確認背景通知只追加一次而沒有再次扣庫存。
   assert.equal(dispatchedOrder.history.filter(({ status }) => status === 'failed').length, 1)
   assert.equal(dispatchedOrder.stockLedger.filter(({ type }) => type === 'reserved').length, 1)
   assert.equal(dispatchedOrder.stockLedger.filter(({ type }) => type === 'released').length, 1)
@@ -1087,6 +1204,7 @@ try {
     maxRedirects: 0,
   })
   assert.equal(inventoryAfterDispatchResponse.status(), 200)
+  // 依原商品識別找回咖啡，核對背景釋放後的可售量。
   const coffeeAfterDispatch = (await inventoryAfterDispatchResponse.json()).data
     .find(({ id }) => id === coffee.id)
   assert.equal(coffeeAfterDispatch.available, coffee.available)
@@ -1110,5 +1228,6 @@ try {
   console.error('已知測試訂單編號', { committedOrderId, paymentOrderId, replacementOrderId, dispatchOrderId })
   process.exitCode = 1
 } finally {
+  // 無論哪一階段失敗都關閉本次 Chrome，不操作站台服務或重設資料。
   await browser?.close()
 }
